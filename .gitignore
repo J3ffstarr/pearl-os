@@ -1,0 +1,10 @@
+private/
+*.json
+cache/
+research/
+*.img
+*.img.xz
+*.img.xz.part*
+build*.log
+patch*.py
+__pycache__/

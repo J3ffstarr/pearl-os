@@ -1,0 +1,6 @@
+[Unit]
+Description=PearlOS reboot if NVIDIA GPUs are on PCI but the driver sees none
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'lspci -n 2>/dev/null | grep -qi "10de:" || exit 0; for i in 1 2 3 4 5 6; do nvidia-smi -L 2>/dev/null | grep -q "^GPU " && exit 0; sleep 10; done; echo "NVIDIA GPUs present on PCI but driver sees none, rebooting" | systemd-cat -t pearl; systemctl reboot'

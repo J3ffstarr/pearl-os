@@ -1,0 +1,12 @@
+[Unit]
+Description=PearlOS mining watchdog
+After=pearl-miner.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/pearl-watchdog.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

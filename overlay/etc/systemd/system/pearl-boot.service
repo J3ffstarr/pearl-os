@@ -1,0 +1,14 @@
+[Unit]
+Description=PearlOS boot config (hostname, timezone)
+After=local-fs.target NetworkManager.service
+Wants=NetworkManager.service
+Before=network-online.target pearl-miner.service pearl-status.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=240
+ExecStart=/usr/local/sbin/pearl-boot.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

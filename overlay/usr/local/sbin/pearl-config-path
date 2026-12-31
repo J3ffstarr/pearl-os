@@ -1,0 +1,3 @@
+#!/bin/bash
+. /usr/local/sbin/pearl-common.sh
+pearl_find_config

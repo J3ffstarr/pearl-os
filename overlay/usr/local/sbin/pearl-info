@@ -1,0 +1,15 @@
+#!/bin/bash
+# Printed on console login.
+. /usr/local/sbin/pearl-common.sh
+load_conf
+IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+echo
+echo "  PearlOS - free SRBMiner pearlhash mining OS"
+echo "  Host: $(hostname)   IP: $(hostname -I 2>/dev/null)"
+echo "  Config: $PEARL_CONF"
+echo "  Status page: http://${IP}:$(cfg_default WEB_PORT 8080)"
+echo "  Miner service: $(systemctl is-active pearl-miner 2>/dev/null)   Watchdog: $(systemctl is-active pearl-watchdog 2>/dev/null)"
+echo "  Logs: journalctl -u pearl-miner -f    or   /var/log/pearl/srbminer.log"
+echo "  Edit config: sudo nano $PEARL_CONF   (miner restarts automatically after changes)"
+nvidia-smi --query-gpu=index,name,temperature.gpu,power.draw,power.limit --format=csv 2>/dev/null
+echo

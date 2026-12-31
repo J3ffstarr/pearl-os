@@ -1,0 +1,107 @@
+# Preset for Top Rig (5x RTX 3060 Ti + 1x RTX 3070, Ethernet only). Copy this file to pearl.conf on the PEARLOS partition to use it.
+# PearlOS configuration (KEY=VALUE). Lines starting with # are ignored.
+# On the USB image this file lives on the FAT partition labelled PEARLOS (pearl.conf),
+# editable from Windows. On an installed system it is /etc/pearl/pearl.conf.
+# Changes are picked up automatically within ~30 seconds (miner is restarted).
+
+# ---- Pool / wallet (pre-filled from HiveOS flight sheet LP_PEARL_SRBMINER) ----
+WALLET=prl1pmkd6yahjatw5csehms4n5a8zcc4zpvys9aavyeh7xyrcqgvr00fsh6595k
+POOL=pearl-ca1.luckypool.io:3360
+POOL_BACKUP=
+PASSWORD=x
+TLS=false
+ALGO=pearlhash
+# Worker name shown at the pool. Leave empty to use this machine's hostname.
+WORKER_NAME=Top-Rig
+# Anything else to pass to SRBMiner-MULTI, e.g. --gpu-kernel 2
+EXTRA_ARGS=
+
+# ---- Miner version (pinned) ----
+SRBMINER_VERSION=4.0.1
+SRBMINER_MD5=ff9597e0447f03cec0d0fd4ac69e54c8
+
+# ---- Overclocks, per GPU, comma separated in nvidia-smi order (GPU 0,1,2,...) ----
+# A single value applies to every GPU. Empty = leave alone.
+# PROFILE=auto picks settings from the GPUs it finds:
+#   all RTX 4090          -> HiveOS 3DBRICK settings (PL 400, lock core 2505, core offset +250)
+#   otherwise (3060 Ti/3070 rigs) -> HiveOS Top Rig settings (PL 180, lock core 1560, core offset +150, lock mem 5001)
+# PROFILE=bottom uses the HiveOS BOTTOM_RIG per-GPU settings (PL 140,160,160,160,160,160).
+# PROFILE=manual uses only the lists below.
+# PROFILE=none applies no overclocks.
+PROFILE=auto
+POWER_LIMIT=
+LOCK_CORE_CLOCK=
+CORE_OFFSET=
+LOCK_MEM_CLOCK=
+MEM_OFFSET=
+FAN=
+
+# ---- Watchdog ----
+WATCHDOG_ENABLED=yes
+# Restart miner if total hashrate stays 0 (or API is dead) this many seconds
+ZERO_HASHRATE_SECONDS=300
+# Grace period after miner start before the watchdog checks hashrate
+STARTUP_GRACE_SECONDS=240
+# Reboot the rig if the miner had to be restarted this many times within REBOOT_WINDOW_MINUTES
+REBOOT_AFTER_RESTARTS=4
+REBOOT_WINDOW_MINUTES=30
+# Give up rebooting after this many watchdog reboots in a row (0 = never give up)
+MAX_WATCHDOG_REBOOTS=5
+
+# ---- System ----
+WEB_PORT=8080
+TIMEZONE=America/Edmonton
+# Optional: set a new password for the 'miner' user at boot (removed from this file after use)
+#SSH_PASSWORD=
+
+# ---- Wi-Fi (optional) ----
+# Add up to 10 networks: WIFI1_... to WIFI10_...
+# Leave SSID blank to disable that slot. Leave PASSWORD blank for an open network.
+# PRIORITY: higher number = preferred (default: WIFI1=9, WIFI2=8, ...).
+# The last network that connected successfully is tried first on the next boot.
+# HIDDEN=yes if the network does not broadcast its name.
+# If an SSID or password contains # or leading/trailing spaces, put it in "quotes".
+# WIFI_COUNTRY=CA sets the Wi-Fi regulatory country (recommended).
+# Ethernet is always preferred when a cable is plugged in.
+WIFI_COUNTRY=CA
+WIFI1_SSID=
+WIFI1_PASSWORD=
+WIFI1_PRIORITY=
+#WIFI1_HIDDEN=no
+WIFI2_SSID=
+WIFI2_PASSWORD=
+WIFI2_PRIORITY=
+WIFI3_SSID=
+WIFI3_PASSWORD=
+WIFI3_PRIORITY=
+WIFI4_SSID=
+WIFI4_PASSWORD=
+WIFI4_PRIORITY=
+WIFI5_SSID=
+WIFI5_PASSWORD=
+WIFI5_PRIORITY=
+# Example:
+#WIFI1_SSID=HomeWiFi
+#WIFI1_PASSWORD=example-password
+#WIFI2_SSID=ShopWiFi
+#WIFI2_PASSWORD=another-password
+#WIFI2_HIDDEN=yes
+
+# Seconds the miner waits for a network connection at start (default 180)
+#NET_WAIT_SECONDS=180
+
+# ---- Look ----
+# Theme for the tty1 console display and the web status page: VAPORWAVE (default), CYBERGREEN, AMBER
+THEME=VAPORWAVE
+
+# ---- Security ----
+# SSH_PASSWORD=            set the miner user's password (removed from this file after it is applied)
+# SSH_AUTHORIZED_KEY=      your SSH public key (ssh-ed25519 AAAA...)
+# SSH_PASSWORD_LOGIN=yes   set to no for key-only SSH login (needs SSH_AUTHORIZED_KEY)
+# STATUS_PASSWORD=         if set, the web status page asks for this password
+
+# ---- Rig role ----
+# home-rig: Ethernet only, Wi-Fi disabled, firewall limited to 192.168.1.0/24
+# portable: Wi-Fi enabled with saved networks, firewall allows private LAN ranges
+RIG_PROFILE=home-rig
+LAN_SUBNET=192.168.1.0/24

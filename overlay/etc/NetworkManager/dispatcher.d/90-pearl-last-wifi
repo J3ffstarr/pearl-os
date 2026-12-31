@@ -1,0 +1,13 @@
+#!/bin/bash
+# NetworkManager dispatcher: remember the last Wi-Fi SSID that connected successfully.
+IFACE="$1"; ACTION="$2"
+[ "$ACTION" = up ] || exit 0
+case "$IFACE" in wl*) ;; *) exit 0 ;; esac
+CON=$(nmcli -g GENERAL.CONNECTION device show "$IFACE" 2>/dev/null)
+[ -n "$CON" ] || exit 0
+REAL=$(nmcli -g 802-11-wireless.ssid connection show "$CON" 2>/dev/null)
+[ -n "$REAL" ] || REAL="$CON"
+mkdir -p /var/lib/pearlos
+echo "$REAL" > /var/lib/pearlos/last-wifi
+logger -t pearl "Wi-Fi connected: $REAL (saved as last-wifi)"
+exit 0
