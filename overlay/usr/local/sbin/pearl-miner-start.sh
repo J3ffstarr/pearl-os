@@ -52,7 +52,39 @@ fi
 
 ARGS=(--disable-cpu --algorithm-gpu "$ALGO" --pool "$POOL" --wallet "$WALLET" --worker "$WORKER" --password "$PASS" --tls "$TLS"
       --api-enable --api-port 21550 --api-rig-name "$WORKER" --log-file /var/log/pearl/srbminer.log)
-if [ -n "$BACKUP" ]; then ARGS+=(--pool "$BACKUP" --wallet "$WALLET" --worker "$WORKER" --password "$PASS"); fi
+# Failover pools: SRBMiner switches to the next --pool if the current one fails.
+# POOL_BACKUP, POOL_BACKUP2..POOL_BACKUP5 in pearl.conf (or extra pools in the active sheet).
+# POOL_AUTO_BACKUPS=no disables the built-in LuckyPool Pearl backups.
+BACKUPS=()
+add_backup() {
+  local b="$1" x
+  [ -n "$b" ] || return 0
+  [ "$b" = "$POOL" ] && return 0
+  for x in "${BACKUPS[@]}"; do [ "$x" = "$b" ] && return 0; done
+  BACKUPS+=("$b")
+}
+add_backup "$BACKUP"
+for i in 2 3 4 5; do add_backup "$(cfg POOL_BACKUP$i)"; done
+if [ -n "${SHEET_POOLS_EXTRA:-}" ]; then
+  IFS=',' read -r -a _sp <<< "$SHEET_POOLS_EXTRA"
+  for b in "${_sp[@]}"; do add_backup "$b"; done
+fi
+if [ "$(cfg_default POOL_AUTO_BACKUPS yes)" != no ] && [[ "$POOL" == *luckypool.io* || "$POOL" == *lproute.com* ]] && [ "$ALGO" = pearlhash ]; then
+  PPORT="${POOL##*:}"; [[ "$PPORT" =~ ^[0-9]+$ ]] || PPORT=3360
+  PHOST="${POOL%%:*}"; PHOST="${PHOST#*://}"
+  # Same region first (Canada), then US West/Central, then the lproute mirror (for networks that block mining traffic).
+  for h in pearl-ca2.luckypool.io pearl-us-west.luckypool.io pearl-us-central.luckypool.io; do
+    [ "$h" = "$PHOST" ] || add_backup "$h:$PPORT"
+  done
+  add_backup "pearl-ca1.lproute.com:$PPORT"
+fi
+for b in "${BACKUPS[@]}"; do
+  BTLS="$TLS"
+  case "$b" in *tls://*|*ssl://*) BTLS=true; b="${b#*://}";; esac
+  ARGS+=(--pool "$b" --wallet "$WALLET" --worker "$WORKER" --password "$PASS" --tls "$BTLS")
+done
+[ ${#BACKUPS[@]} -gt 0 ] && ARGS+=(--give-up-limit "$(cfg_default POOL_GIVE_UP_LIMIT 3)" --main-pool-reconnect "$(cfg_default POOL_MAIN_RECONNECT 10)")
+[ ${#BACKUPS[@]} -gt 0 ] && log "failover pools: ${BACKUPS[*]}"
 
 # Offsets (HiveOS "core_clock" is a signed offset) are applied by the miner.
 OC_PROFILE=""; OC_CORE_OFFSET=""; OC_MEM_OFFSET=""

@@ -295,6 +295,8 @@ def print_miner_env(rig_name=""):
             print(f"SHEET_POOL={shlex.quote(str(pools[0]))}")
         if len(pools) > 1:
             print(f"SHEET_POOL_BACKUP={shlex.quote(str(pools[1]))}")
+        if len(pools) > 2:
+            print(f"SHEET_POOLS_EXTRA={shlex.quote(','.join(str(x) for x in pools[2:]))}")
         if sh.get("wallet"):
             print(f"SHEET_WALLET={shlex.quote(str(sh['wallet']))}")
         if sh.get("algo"):

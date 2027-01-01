@@ -13,6 +13,15 @@ mkdir -p /var/log/pearl /var/lib/pearlos
 if [ -x /usr/local/sbin/pearl-safety.py ]; then
   /usr/local/sbin/pearl-safety.py --boot || log "safety boot check failed"
 fi
+# dashboard reporter: enable on boot if installed by an update
+if [ -f /etc/systemd/system/pearl-netwatch.service ]; then
+  systemctl enable pearl-netwatch.service >/dev/null 2>&1 || true
+  systemctl start pearl-netwatch.service >/dev/null 2>&1 || true
+fi
+if [ -f /etc/systemd/system/pearl-report.service ]; then
+  systemctl enable pearl-report.service >/dev/null 2>&1 || true
+  systemctl start pearl-report.service >/dev/null 2>&1 || true
+fi
 /usr/local/sbin/pearl-wifi.sh || log "Wi-Fi setup failed"
 /usr/local/sbin/pearl-security.sh || log "security setup failed"
 exit 0

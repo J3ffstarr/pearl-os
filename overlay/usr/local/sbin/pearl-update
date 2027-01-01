@@ -128,12 +128,16 @@ say "installed $COUNT files (backup of previous files: $BACKUP)"
 chmod 0755 /usr/local/sbin/pearl-* 2>/dev/null || true
 
 systemctl daemon-reload || true
-for svc in pearl-fan.service pearl-safety.service; do
+for svc in pearl-fan.service pearl-safety.service pearl-report.service pearl-netwatch.service; do
   if [ -f "/etc/systemd/system/$svc" ]; then
     systemctl enable "$svc" >/dev/null 2>&1 || true
     systemctl is-active --quiet "$svc" || systemctl start "$svc" || say "warning: could not start $svc"
   fi
 done
+if [ -f /etc/systemd/system/pearl-report.service ]; then
+  systemctl enable pearl-report.service >/dev/null 2>&1 || true
+  systemctl restart pearl-report.service || say "warning: could not start pearl-report"
+fi
 systemctl restart pearl-status.service || say "warning: could not restart pearl-status"
 systemctl restart pearl-display.service || say "warning: could not restart pearl-display"
 say "done: PearlOS ${RTAG:-updated} (verified signature). Miner was not restarted."

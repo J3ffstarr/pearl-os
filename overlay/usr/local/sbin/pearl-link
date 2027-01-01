@@ -1,0 +1,62 @@
+#!/bin/bash
+# pearl-link: connect this rig to the Pearl Rigs dashboard.
+#   sudo pearl-link ABC123      pair with the 6-character code from the dashboard
+#   sudo pearl-link             show link status
+set -uo pipefail
+. /usr/local/sbin/pearl-common.sh
+load_conf
+HOME_URL="${PEARL_DASHBOARD_HOME:-$(cfg DASHBOARD_HOME)}"
+HOME_URL="${HOME_URL:-https://pearl-rigs-jeff.netlify.app/dashboard.json}"
+CODE="${1:-}"
+if [ "$(id -u)" != 0 ]; then echo "Run it with sudo:  sudo pearl-link CODE"; exit 1; fi
+if [ -z "$CODE" ]; then
+  if [ -n "$(cfg DASHBOARD_TOKEN)" ]; then echo "Dashboard link: configured."; else echo "Dashboard link: not linked. Run: sudo pearl-link CODE"; fi
+  systemctl is-active pearl-report.service 2>/dev/null | sed 's/^/reporter service: /'
+  exit 0
+fi
+CODE=$(echo "$CODE" | tr -cd 'A-Za-z0-9' | tr 'a-z' 'A-Z')
+BASE="$(cfg DASHBOARD_URL)"
+if [ -z "$BASE" ]; then
+  BASE=$(curl -fsSL --max-time 20 "$HOME_URL?t=$(date +%s)" 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("url",""))' 2>/dev/null)
+fi
+[ -n "$BASE" ] || { echo "Could not reach the dashboard address. Check internet and try again."; exit 1; }
+RESP=$(curl -sS --max-time 25 -H 'Content-Type: application/json' -d "{\"code\":\"$CODE\"}" "${BASE%/}/api/pair" 2>&1)
+OUT=$(printf '%s' "$RESP" | python3 -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("ERR|dashboard did not answer (try again in a minute)"); sys.exit()
+if d.get("ok") and d.get("token"):
+    print("OK|%s|%s" % (d["token"], d.get("name") or d.get("rig_id")))
+else:
+    print("ERR|%s" % d.get("error", "pairing failed"))
+')
+case "$OUT" in
+  OK\|*)
+    TOK=$(echo "$OUT" | cut -d'|' -f2); NAME=$(echo "$OUT" | cut -d'|' -f3)
+    if grep -qE '^[[:space:]]*DASHBOARD_TOKEN[[:space:]]*=' "$PEARL_CONF"; then
+      sed -i -E "s|^[[:space:]]*DASHBOARD_TOKEN[[:space:]]*=.*|DASHBOARD_TOKEN=$TOK|" "$PEARL_CONF"
+    else
+      printf '\n# Pearl Rigs dashboard link (set by pearl-link)\nDASHBOARD_TOKEN=%s\n' "$TOK" >> "$PEARL_CONF"
+    fi
+    if [ -z "$(cfg CONTROL_TOKEN)" ]; then
+      CT=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
+      if grep -qE '^[[:space:]]*#?[[:space:]]*CONTROL_TOKEN[[:space:]]*=' "$PEARL_CONF"; then
+        sed -i -E "s|^[[:space:]]*#?[[:space:]]*CONTROL_TOKEN[[:space:]]*=.*|CONTROL_TOKEN=$CT|" "$PEARL_CONF"
+      else
+        printf 'CONTROL_TOKEN=%s\n' "$CT" >> "$PEARL_CONF"
+      fi
+      echo "Enabled remote controls (new local control token saved in pearl.conf)."
+    fi
+    systemctl daemon-reload 2>/dev/null
+    systemctl enable pearl-report.service >/dev/null 2>&1
+    systemctl restart pearl-report.service
+    sleep 3
+    echo "Linked to the dashboard as $NAME. It should show up within about 15 seconds."
+    ;;
+  *)
+    echo "Link failed: $(echo "$OUT" | cut -d'|' -f2-)"
+    exit 1
+    ;;
+esac
