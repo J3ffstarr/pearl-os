@@ -256,6 +256,12 @@ def render(ping_cache, frame):
     if os.path.exists("/var/lib/pearlos/wallet-alert"):
         blink = tc(T["bad"]) if frame % 2 == 0 else tc(T["warn"])
         bx.row(f"  {blink}{B}!!! WALLET CHANGED !!!  check WALLET in pearl.conf - if you did not change it, stop the rig{R}")
+    skind, stxt = safety_banner()
+    if skind == "reverted":
+        blink = tc(T["bad"]) if frame % 2 == 0 else tc(T["warn"])
+        bx.row(f"  {blink}{B}!!! {stxt} !!!{R}")
+    elif skind == "probation":
+        bx.row(f"  {tc(T['warn'])}{B}* {stxt} (auto-revert on error){R}")
     try:
         ipw = open("/var/lib/pearlos/initial-password").read().strip()
     except Exception:
@@ -386,6 +392,26 @@ def fan_info():
             pass
     info["mode"] = (info["mode"] or conf_cached().get("FAN_MODE") or "auto").lower()
     return info
+
+
+def safety_info():
+    sd = os.environ.get("PEARL_SAFETY_DIR", "/var/lib/pearlos")
+    try:
+        d = json.load(open(os.path.join(sd, "safety-state.json")))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def safety_banner():
+    st = safety_info()
+    prob = st.get("probation")
+    if isinstance(prob, dict) and prob.get("started_at"):
+        rem = max(0, int(float(prob.get("duration_s", 600)) - (time.time() - float(prob["started_at"]))))
+        return ("probation", f"OC PROBATION {rem//60:02d}:{rem%60:02d}")
+    rev = st.get("last_revert")
+    if isinstance(rev, dict) and not rev.get("acknowledged"):
+        return ("reverted", f"OC REVERTED: {str(rev.get('reason') or 'error')[:50]}")
+    return (None, "")
 
 def fan_label(info):
     return {"auto": "FAN AUTO", "manual": "FAN MANUAL", "default": "FAN DEFAULT"}.get(info["mode"], "FAN AUTO")
@@ -639,6 +665,11 @@ def matrix_box(stats, cols, rows, frame):
         if fi.get("failsafe"):
             fl.append(("  FAIL-SAFE 100%", "\033[1;38;2;255;56;96m"))
         lines.append(fl)
+    skind, stxt = safety_banner()
+    if skind == "reverted":
+        lines.append([(stxt[:W - 4], "[1;38;2;255;56;96m")])
+    elif skind == "probation":
+        lines.append([(stxt[:W - 4], "[1;38;2;255;230;0m")])
     if stats.get("wallet_alert"):
         lines.append([("!!! WALLET CHANGED - CHECK pearl.conf !!!", "\033[1;38;2;255;56;96m")])
     if stats.get("password"):

@@ -59,7 +59,7 @@ fi
 
 # disable cloud-init network surprises? keep netplan DHCP default
 CH 'rm -f /etc/ssh/sshd_config.d/60-cloudimg-settings.conf; rm -f /etc/ssh/ssh_host_*' # host keys are generated per rig on first boot
-CH 'systemctl enable ssh fail2ban pearl-sshkeys NetworkManager pearl-boot pearl-display pearl-fan pearl-miner pearl-watchdog pearl-status pearl-gpu-recover.timer'
+CH 'systemctl enable ssh fail2ban pearl-sshkeys NetworkManager pearl-boot pearl-display pearl-fan pearl-safety pearl-miner pearl-watchdog pearl-status pearl-gpu-recover.timer'
 CH 'systemctl disable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true'
 CH 'systemctl set-default multi-user.target'
 CH 'systemctl mask getty@tty1.service 2>/dev/null || true'  # tty1 shows the PearlOS display; tty2 is a login

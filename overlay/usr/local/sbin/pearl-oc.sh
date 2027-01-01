@@ -1,6 +1,6 @@
 #!/bin/bash
-# Apply NVIDIA power limits and locked clocks from pearl.conf with nvidia-smi.
-# Clock offsets (HiveOS core_clock) are applied by SRBMiner (--gpu-coffset), see pearl-miner-start.sh.
+# Apply NVIDIA power limits and locked clocks from effective OC (runtime override or pearl.conf)
+# while enforcing HARD_MAX_POWER from pearl.conf.
 . /usr/local/sbin/pearl-common.sh
 load_conf
 command -v nvidia-smi >/dev/null || { log "nvidia-smi not found, skipping OC"; exit 0; }
@@ -9,8 +9,17 @@ nvidia-smi -pm 1 >/dev/null 2>&1 || true
 N=$(gpu_count)
 if ! [ "${N:-0}" -gt 0 ] 2>/dev/null; then log "no NVIDIA GPUs detected, skipping OC"; exit 0; fi
 
-PROFILE=$(cfg_default PROFILE auto)
-PL=$(cfg POWER_LIMIT); LC=$(cfg LOCK_CORE_CLOCK); LM=$(cfg LOCK_MEM_CLOCK)
+# Load runtime OC overrides + hard limits from pearl-safety.py when available
+OC_PROFILE=""; OC_POWER_LIMIT=""; OC_LOCK_CORE_CLOCK=""; OC_LOCK_MEM_CLOCK=""
+HARD_MAX_POWER=$(cfg HARD_MAX_POWER)
+if [ -x /usr/local/sbin/pearl-safety.py ]; then
+  eval "$(/usr/local/sbin/pearl-safety.py --print-oc-env 2>/dev/null || true)"
+fi
+
+PROFILE="${OC_PROFILE:-$(cfg_default PROFILE auto)}"
+PL="${OC_POWER_LIMIT:-$(cfg POWER_LIMIT)}"
+LC="${OC_LOCK_CORE_CLOCK:-$(cfg LOCK_CORE_CLOCK)}"
+LM="${OC_LOCK_MEM_CLOCK:-$(cfg LOCK_MEM_CLOCK)}"
 
 if [ "$PROFILE" = auto ]; then
   names=$(gpu_names)
@@ -37,6 +46,11 @@ nth() { # nth LIST INDEX -> value (single value = all; empty = none)
 for ((i=0; i<N; i++)); do
   v=$(nth "$PL" $i)
   if [ -n "$v" ] && [ "$v" != 0 ]; then
+    cap=$(nth "$HARD_MAX_POWER" $i)
+    if [ -n "$cap" ] && [ "$cap" -gt 0 ] 2>/dev/null && [ "$v" -gt "$cap" ] 2>/dev/null; then
+      log "GPU $i power limit ${v}W clamped to HARD_MAX_POWER ${cap}W"
+      v="$cap"
+    fi
     if nvidia-smi -i $i -pl "$v" >/dev/null 2>&1; then echo "GPU $i power limit ${v}W"; else echo "GPU $i power limit ${v}W FAILED"; fi
   fi
   v=$(nth "$LC" $i)

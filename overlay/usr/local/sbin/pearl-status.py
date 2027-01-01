@@ -11,7 +11,7 @@ def sh(cmd, timeout=10):
         return ""
 
 def conf():
-    path = sh(["/usr/local/sbin/pearl-config-path"], 5).strip() or "/etc/pearl/pearl.conf"
+    path = os.environ.get("PEARL_CONF_PATH") or sh(["/usr/local/sbin/pearl-config-path"], 5).strip() or "/etc/pearl/pearl.conf"
     d = {}
     try:
         for line in open(path, encoding="utf-8", errors="replace"):
@@ -266,6 +266,20 @@ a{{color:var(--accent)}}
 </body></html>"""
 
 
+import importlib.util as _ilu
+
+def _load_safety():
+    for cand in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-safety.py"),
+                 "/usr/local/sbin/pearl-safety.py"):
+        if os.path.exists(cand):
+            spec = _ilu.spec_from_file_location("pearl_safety", cand)
+            mod = _ilu.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+SAFETY = _load_safety()
+
 OC_KEYS = {"power_limit": "POWER_LIMIT", "core_offset": "CORE_OFFSET", "mem_offset": "MEM_OFFSET",
            "lock_core_clock": "LOCK_CORE_CLOCK", "lock_mem_clock": "LOCK_MEM_CLOCK", "fan": "FAN"}
 
@@ -312,8 +326,13 @@ def apply_oc(body):
         gpus = []
     if not isinstance(gpus, list) or (not gpus and not isinstance(body.get("fan_curve"), list)):
         return 400, {"error": "expected JSON {\"gpus\": [{\"index\": 0, ...}]}"}
+    lim = SAFETY.hard_limits(c) if SAFETY else {}
+    clamped = []
+    eff_c = dict(c)
+    if SAFETY:
+        eff_c.update({k: v for k, v in SAFETY.effective_oc(c).items() if v != ""})
     updates = {}
-    lists = {k: read_list(c, v, n) for k, v in OC_KEYS.items()}
+    lists = {k: read_list(eff_c, v, n) for k, v in OC_KEYS.items()}
     results = []
     for g in gpus:
         try:
@@ -335,6 +354,10 @@ def apply_oc(body):
                 return 400, {"error": "fan must be 0..100"}
             if field in ("core_offset", "mem_offset") and not -1000 <= val <= 1000:
                 return 400, {"error": f"{field} out of range"}
+            if SAFETY:
+                val, warn = SAFETY.clamp_oc_value(field, val, i, lim)
+                if warn:
+                    clamped.append(warn)
             lists[field][i] = str(val)
             if field == "power_limit" and val > 0:
                 r = subprocess.run(["nvidia-smi", "-i", str(i), "-pl", str(val)], capture_output=True, text=True)
@@ -369,6 +392,11 @@ def apply_oc(body):
             fan_changed["mode"] = "manual"
         except Exception:
             pass
+    if fan_changed and SAFETY:
+        fan_changed, fw = SAFETY.clamp_fan_settings(fan_changed, lim)
+        clamped.extend(fw)
+    if SAFETY:
+        SAFETY.start_probation("api/oc", pending_oc=updates or None, pending_fan=fan_changed or None)
     if fan_changed:
         rt = fan_runtime()
         rt.update(fan_changed)
@@ -385,15 +413,21 @@ def apply_oc(body):
     if updates:
         updates["PROFILE"] = "manual"
         try:
-            write_conf_keys(path, updates)
+            if SAFETY:
+                oc_rt = SAFETY._read_json(SAFETY.OC_RUNTIME_FILE, {})
+                oc_rt.update(updates)
+                SAFETY._write_json_atomic(SAFETY.OC_RUNTIME_FILE, oc_rt)
+            else:
+                write_conf_keys(path, updates)
         except Exception as e:
-            return 500, {"error": f"could not write {path}: {e}"}
-        # offsets are applied by SRBMiner at start; restart miner to apply everything
+            return 500, {"error": f"could not save OC settings: {e}"}
         subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True)
         miner_restarted = True
     saved = dict(updates)
     saved.update({"fan_" + k: v for k, v in fan_changed.items()})
-    return 200, {"ok": True, "saved": saved, "applied": results, "config": path, "miner_restarted": miner_restarted}
+    return 200, {"ok": True, "saved": saved, "applied": results, "config": path,
+                 "miner_restarted": miner_restarted, "clamped": clamped,
+                 "probation": (SAFETY.status_view().get("probation") if SAFETY else None)}
 
 def stats_view(d):
     total = 0.0
@@ -415,7 +449,7 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "pearlos_version": pearlos_version(), **fan_view()}
+            "display_mode": display_mode(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
@@ -594,6 +628,13 @@ def set_fan(body):
             return 400, {"error": "manual must be a list of fan percentages"}
     if not changed:
         return 400, {"error": "nothing to change (mode, curve, min, crit)"}
+    clamped = []
+    if SAFETY:
+        c_, _ = conf()
+        lim = SAFETY.hard_limits(c_)
+        changed, clamped = SAFETY.clamp_fan_settings(changed, lim)
+        rt.update(changed)
+        SAFETY.start_probation("api/fan", pending_fan=changed)
     try:
         os.makedirs(os.path.dirname(FAN_RUNTIME_FILE), exist_ok=True)
         tmp = FAN_RUNTIME_FILE + ".tmp"
@@ -605,7 +646,8 @@ def set_fan(body):
         return 500, {"error": f"could not save fan settings: {e}"}
     mode, curve, fan_min, crit = fan_settings()
     return 200, {"ok": True, "saved": changed, "fan_mode": mode, "fan_curve": curve, "fan_min": fan_min,
-                 "fan_crit_temp": crit, "miner_restarted": False,
+                 "fan_crit_temp": crit, "miner_restarted": False, "clamped": clamped,
+                 "probation": (SAFETY.status_view().get("probation") if SAFETY else None),
                  "note": "pearl-fan applies changes within a few seconds"}
 
 class H(BaseHTTPRequestHandler):
@@ -658,11 +700,17 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
             return self._json(code, {"error": msg})
+        if path == "/api/safety/ack":
+            rev = SAFETY.ack_revert() if SAFETY else None
+            return self._json(200, {"ok": True, "last_revert": rev})
+        if path == "/api/safety/revert":
+            rev = SAFETY.revert_to_lkg("manual revert via API") if SAFETY else None
+            return self._json(200, {"ok": True, "last_revert": rev})
         if path in ("/api/display", "/api/update", "/api/fan"):
             try:
                 n = int(self.headers.get("Content-Length", "0") or 0)

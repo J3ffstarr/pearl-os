@@ -1,27 +1,61 @@
 #!/bin/bash
-# pearl-update: update PearlOS programs over the network, without reflashing.
+# pearl-update: signed over-the-network updates for PearlOS (no reflash).
 #
 #   sudo pearl-update              install the latest release's overlay update
-#   sudo pearl-update <tag>        install a specific release, e.g. v2026.12.31-matrix
+#   sudo pearl-update <tag>        install a specific release, e.g. v2026.12.31-safety
 #
-# Downloads pearlos-overlay-<tag>.tar.gz and its .sha256 from the GitHub release,
-# checks the sha256, installs the files, and restarts only pearl-display and
-# pearl-status. The miner keeps running. pearl.conf is never touched.
-# First install on a rig that does not have this script yet (run over SSH):
-#   curl -fsSL https://github.com/J3ffstarr/pearl-os/releases/latest/download/pearl-update | sudo bash
+# Downloads pearlos-overlay-<tag>.tar.gz, its .sha256, and its Ed25519 .sig from
+# the GitHub release, verifies BOTH SHA-256 and the Ed25519 signature against the
+# rig's pinned public key (/etc/pearl/update-signing.pub), refuses unsigned or
+# invalid updates, installs the files, and restarts pearl-status/pearl-display
+# (plus enables/starts new services). The miner keeps running; pearl.conf is never touched.
 set -euo pipefail
 
 REPO="${PEARL_UPDATE_REPO:-J3ffstarr/pearl-os}"
 TAG="${1:-${PEARL_UPDATE_TAG:-latest}}"
+PUBKEY="${PEARL_UPDATE_PUBKEY:-/etc/pearl/update-signing.pub}"
 LOG=/var/log/pearl/update.log
 mkdir -p /var/log/pearl 2>/dev/null || true
 say() { echo "[pearl-update] $*" | tee -a "$LOG" >&2; }
 die() { say "ERROR: $*"; exit 1; }
 
+# Pinned fallback public key (matches overlay/etc/pearl/update-signing.pub)
+EMBEDDED_PUBKEY='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAu48tYC6VOvYQUCJaqarg2AxG9c/LIrb7iMTUbQctI6Q=
+-----END PUBLIC KEY-----'
+
+verify_signature() {
+  local file="$1" sig="$2" key="$3"
+  [ -s "$sig" ] || die "signature file missing or empty - refusing unsigned update"
+  if command -v openssl >/dev/null 2>&1; then
+    if openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$file" -sigfile "$sig" >/dev/null 2>&1; then
+      return 0
+    fi
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$key" "$file" "$sig" <<'PYEOF'
+import sys
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+pub = load_pem_public_key(open(sys.argv[1], "rb").read())
+pub.verify(open(sys.argv[3], "rb").read(), open(sys.argv[2], "rb").read())
+PYEOF
+    return $?
+  fi
+  die "neither openssl nor python3 cryptography available to verify signature"
+}
+
+if [ "${PEARL_UPDATE_VERIFY_ONLY:-0}" = 1 ]; then
+  # Self-test mode: pearl-update with PEARL_UPDATE_VERIFY_ONLY=1 <file> <sig> [pubkey]
+  verify_signature "$1" "$2" "${3:-$PUBKEY}" && { echo "signature OK"; exit 0; } || { echo "signature INVALID" >&2; exit 1; }
+fi
+
 [ "$(id -u)" = 0 ] || die "run as root: sudo pearl-update"
 case "$TAG" in *[!A-Za-z0-9._-]*) die "bad release tag";; esac
 
-if [ "$TAG" = latest ]; then
+if [ -n "${PEARL_UPDATE_URL_BASE:-}" ]; then
+  URL_BASE="$PEARL_UPDATE_URL_BASE"
+elif [ "$TAG" = latest ]; then
   URL_BASE="https://github.com/$REPO/releases/latest/download"
 else
   URL_BASE="https://github.com/$REPO/releases/download/$TAG"
@@ -29,6 +63,12 @@ fi
 
 WORK=$(mktemp -d /tmp/pearl-update.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
+
+KEY_USE="$PUBKEY"
+if [ ! -s "$KEY_USE" ]; then
+  KEY_USE="$WORK/pinned.pub"
+  printf '%s\n' "$EMBEDDED_PUBKEY" > "$KEY_USE"
+fi
 
 say "downloading update ($TAG) from $URL_BASE"
 curl -fsSL --retry 3 </dev/null -o "$WORK/manifest.txt" "$URL_BASE/overlay-manifest.txt" \
@@ -40,8 +80,13 @@ case "$ASSET" in *[!A-Za-z0-9._-]*|*..*) die "bad asset name in manifest";; esac
 
 curl -fsSL --retry 3 </dev/null -o "$WORK/$ASSET" "$URL_BASE/$ASSET" || die "could not download $ASSET"
 curl -fsSL --retry 3 </dev/null -o "$WORK/$ASSET.sha256" "$URL_BASE/$ASSET.sha256" || die "could not download $ASSET.sha256"
+curl -fsSL --retry 3 </dev/null -o "$WORK/$ASSET.sig" "$URL_BASE/$ASSET.sig" || die "could not download $ASSET.sig (unsigned release refused)"
+
 ( cd "$WORK" && sha256sum -c --quiet "$ASSET.sha256" ) || die "sha256 mismatch for $ASSET - nothing installed"
 say "sha256 OK: $ASSET"
+
+verify_signature "$WORK/$ASSET" "$WORK/$ASSET.sig" "$KEY_USE" || die "Ed25519 signature verification FAILED for $ASSET - nothing installed"
+say "signature OK (Ed25519): $ASSET"
 
 mkdir -p "$WORK/x"
 tar -tzf "$WORK/$ASSET" | grep -Eq '(^/|(^|/)\.\.(/|$))' && die "unsafe paths in archive"
@@ -49,7 +94,6 @@ tar -xzf "$WORK/$ASSET" -C "$WORK/x" --no-same-owner
 SRC="$WORK/x/overlay"
 [ -d "$SRC" ] || die "archive has no overlay/ directory"
 
-# Never install configuration or secrets.
 if find "$SRC" -name 'pearl.conf*' -o -name '*.key' | grep -q .; then
   say "note: archive contains config files; they are skipped"
 fi
@@ -60,6 +104,10 @@ COUNT=0
 while IFS= read -r -d '' f; do
   rel="${f#$SRC/}"
   case "$rel" in
+    etc/pearl/update-signing.pub)
+      # Install pinned public key only if not already present on the rig
+      if [ -e "/$rel" ]; then continue; fi
+      ;;
     etc/pearl/*) continue ;;
     usr/local/sbin/*|etc/systemd/system/*|etc/profile.d/*|etc/NetworkManager/dispatcher.d/*) ;;
     *) say "skip unexpected file: $rel"; continue ;;
@@ -80,8 +128,7 @@ say "installed $COUNT files (backup of previous files: $BACKUP)"
 chmod 0755 /usr/local/sbin/pearl-* 2>/dev/null || true
 
 systemctl daemon-reload || true
-# services added by an update (e.g. pearl-fan) must be enabled and started; running ones are left alone
-for svc in pearl-fan.service; do
+for svc in pearl-fan.service pearl-safety.service; do
   if [ -f "/etc/systemd/system/$svc" ]; then
     systemctl enable "$svc" >/dev/null 2>&1 || true
     systemctl is-active --quiet "$svc" || systemctl start "$svc" || say "warning: could not start $svc"
@@ -89,4 +136,4 @@ for svc in pearl-fan.service; do
 done
 systemctl restart pearl-status.service || say "warning: could not restart pearl-status"
 systemctl restart pearl-display.service || say "warning: could not restart pearl-display"
-say "done: PearlOS ${RTAG:-updated}. Miner was not restarted."
+say "done: PearlOS ${RTAG:-updated} (verified signature). Miner was not restarted."

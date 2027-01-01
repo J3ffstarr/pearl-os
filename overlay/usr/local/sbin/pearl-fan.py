@@ -169,9 +169,13 @@ def load_settings():
     except Exception as e:
         curve = parse_curve(DEFAULT_CURVE)
         curve_error = f"bad FAN_CURVE ({e}); using default"
-    fan_min = max(0.0, min(100.0, num(pick("FAN_MIN", 40), 40)))
-    crit = num(pick("FAN_CRIT_TEMP", 80), 80)
-    mem_crit = num(pick("FAN_CRIT_MEM_TEMP", 100), 100)
+    hard_min_fan = max(0.0, min(100.0, num(c.get("HARD_MIN_FAN", 30), 30)))
+    hard_max_temp = max(50.0, min(110.0, num(c.get("HARD_MAX_TEMP", 85), 85)))
+    hard_max_mem = max(60.0, min(125.0, num(c.get("HARD_MAX_MEM_TEMP", 105), 105)))
+    fan_min = max(hard_min_fan, min(100.0, num(pick("FAN_MIN", 40), 40)))
+    crit = min(hard_max_temp, num(pick("FAN_CRIT_TEMP", 80), 80))
+    mem_crit = min(hard_max_mem, num(pick("FAN_CRIT_MEM_TEMP", 100), 100))
+    curve = [(t, max(hard_min_fan, 100.0 if t >= hard_max_temp else f)) for t, f in curve]
     hyst = max(0.0, num(pick("FAN_HYSTERESIS", 3), 3))
     ramp = max(1.0, num(pick("FAN_RAMP_DOWN", 5), 5))
     per_gpu_curve = {}
@@ -183,7 +187,9 @@ def load_settings():
                 pass
     manual = [x.strip() for x in str(c.get("FAN", "")).split(",")] if c.get("FAN") else []
     if isinstance(rt.get("manual"), list):
-        manual = [str(x) for x in rt["manual"]]
+        manual = [str(max(int(hard_min_fan), int(float(x)))) if str(x).strip() else "" for x in rt["manual"]]
+    elif manual:
+        manual = [str(max(int(hard_min_fan), int(float(x)))) if x.strip() else "" for x in manual]
     return {"mode": mode, "curve": curve, "curve_error": curve_error, "fan_min": fan_min, "crit": crit,
             "mem_crit": mem_crit, "hyst": hyst, "ramp": ramp, "per_gpu_curve": per_gpu_curve, "manual": manual,
             "interval": max(1.0, num(c.get("FAN_INTERVAL", 3), 3)), "source": "runtime" if rt else "pearl.conf"}

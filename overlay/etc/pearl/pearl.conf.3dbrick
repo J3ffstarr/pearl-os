@@ -124,3 +124,10 @@ FAN_MIN=40
 FAN_CRIT_TEMP=80
 # Same for memory temperature, when the GPU reports it
 FAN_CRIT_MEM_TEMP=100
+
+# --- Overclock safety net & hard limits (editable ONLY in pearl.conf, never via API) ---
+HARD_MAX_TEMP=85
+HARD_MAX_MEM_TEMP=105
+HARD_MAX_POWER=420
+HARD_MIN_FAN=30
+PROBATION_SECONDS=600

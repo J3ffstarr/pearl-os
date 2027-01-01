@@ -1,0 +1,15 @@
+[Unit]
+Description=PearlOS overclock probation safety monitor
+After=pearl-boot.service
+Wants=pearl-boot.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/pearl-safety.py
+Restart=always
+RestartSec=5
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

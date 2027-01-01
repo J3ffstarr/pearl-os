@@ -49,8 +49,14 @@ ARGS=(--disable-cpu --algorithm-gpu "$ALGO" --pool "$POOL" --wallet "$WALLET" --
 if [ -n "$BACKUP" ]; then ARGS+=(--pool "$BACKUP" --wallet "$WALLET" --worker "$WORKER" --password "$PASS"); fi
 
 # Offsets (HiveOS "core_clock" is a signed offset) are applied by the miner.
-PROFILE=$(cfg_default PROFILE auto)
-CO=$(cfg CORE_OFFSET); MO=$(cfg MEM_OFFSET); FAN=$(cfg FAN)
+OC_PROFILE=""; OC_CORE_OFFSET=""; OC_MEM_OFFSET=""
+if [ -x /usr/local/sbin/pearl-safety.py ]; then
+  eval "$(/usr/local/sbin/pearl-safety.py --print-oc-env 2>/dev/null || true)"
+fi
+PROFILE="${OC_PROFILE:-$(cfg_default PROFILE auto)}"
+CO="${OC_CORE_OFFSET:-$(cfg CORE_OFFSET)}"
+MO="${OC_MEM_OFFSET:-$(cfg MEM_OFFSET)}"
+FAN=$(cfg FAN)
 if [ -z "$CO" ]; then
   case "$PROFILE" in
     auto) names=$(gpu_names); if [ -n "$names" ] && ! grep -vq 4090 <<<"$names"; then CO=250; else CO=150; fi ;;

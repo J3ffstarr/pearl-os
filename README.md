@@ -219,3 +219,23 @@ pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and set
   Any subset is allowed.
 - GET /api/stats also returns fan_mode, fan_curve, fan_min, fan_crit_temp, fan_failsafe, fan_failsafe_reason, fan_service,
   and per GPU fan_target and fan (actual).
+
+## Overclock safety net, hard limits, and signed updates (v2026.12.31-safety)
+- **Overclock probation (pearl-safety.service, Nice=19):** every new OC, power, or fan setting applied via the API
+  runs on probation (default 10 minutes, PROBATION_SECONDS=600 in pearl.conf). Settings are stored in runtime files
+  (/var/lib/pearlos/oc-runtime.json and /var/lib/pearlos/fan-control.json), not pearl.conf.
+  If during probation the miner crashes/restarts, a GPU throws an NVIDIA Xid error in dmesg, nvidia-smi returns ERR,
+  any GPU drops to 0 hashrate after startup grace, temperature hits HARD_MAX_TEMP, or the rig reboots unexpectedly,
+  pearl-safety automatically reverts to the last-known-good (LKG) settings and flags the revert on the tty1 display
+  (neon and matrix) and in GET /api/stats. After probation passes cleanly, settings are promoted to LKG.
+  Unproven settings never apply at boot (pearl-boot.sh runs pearl-safety.py --boot before the miner or fan service starts).
+- **Hard limits (pearl.conf only, never writable via API):**
+  HARD_MAX_TEMP (default 85 C), HARD_MAX_MEM_TEMP (default 105 C), HARD_MAX_POWER (per-GPU W cap), HARD_MIN_FAN (default 30 %).
+  API requests beyond these limits are clamped and reported in the response; pearl-oc.sh and pearl-fan.py also enforce them.
+- **Signed updates (Ed25519 + SHA-256):**
+  pearl-update verifies both the SHA-256 checksum and the Ed25519 signature (.sig) against the rig's pinned public key
+  (/etc/pearl/update-signing.pub) and refuses unsigned or tampered releases.
+  Note: rigs flashed with earlier images (v2026.12.31-wifi / -matrix / -fan) have the older sha256-only pearl-update;
+  running pearl-update once to v2026.12.31-safety installs the signing-aware pearl-update and public key, after which all
+  updates require a valid Ed25519 signature.
+- New token-protected endpoints: POST /api/safety/ack, POST /api/safety/revert.
