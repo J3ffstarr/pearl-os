@@ -104,3 +104,8 @@ THEME=VAPORWAVE
 # home-rig: Ethernet only, Wi-Fi disabled, firewall limited to 192.168.1.0/24
 # portable: Wi-Fi enabled with saved networks, firewall allows private LAN ranges
 RIG_PROFILE=portable
+
+# ---- Display mode ----
+# Screen on tty1: neon (default, SquachWatch-style status screen) or matrix (green digital rain with a stats box).
+# The dashboard Matrix/Neon button saves its choice in /var/lib/pearlos/display-mode, which overrides this.
+DISPLAY_MODE=neon

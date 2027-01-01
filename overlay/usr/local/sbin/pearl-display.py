@@ -357,15 +357,331 @@ def render(ping_cache, frame):
     bg = tc(T["bg"], bg=True)
     return bg + "\033[H" + "\n".join(l + bg + "\033[K" for l in bx.lines) + "\n\033[J" + R
 
+# ======================= display mode: neon | matrix =======================
+# The mode comes from /var/lib/pearlos/display-mode (written by POST /api/display),
+# else DISPLAY_MODE= in pearl.conf, else "neon". The file is checked every frame,
+# so a change from the dashboard shows up within a fraction of a second and the
+# miner is never touched. pearl.conf is NOT written by the API on purpose: the
+# watchdog restarts the miner whenever pearl.conf changes.
+MODE_FILE = os.environ.get("PEARL_DISPLAY_MODE_FILE", "/var/lib/pearlos/display-mode")
+MODES = ("neon", "matrix")
+MATRIX_FPS = 6.0
+STATS_EVERY = 3.0
+
+def _norm_mode(v):
+    v = (v or "").strip().lower()
+    return v if v in MODES else None
+
+def display_mode(conf_mode=None):
+    try:
+        with open(MODE_FILE) as f:
+            m = _norm_mode(f.read(32))
+        if m:
+            return m
+    except Exception:
+        pass
+    return _norm_mode(conf_mode) or "neon"
+
+_CONF_CACHE = {"t": 0.0, "d": {}}
+def conf_cached(max_age=10.0):
+    if time.time() - _CONF_CACHE["t"] > max_age:
+        _CONF_CACHE["d"] = conf()
+        _CONF_CACHE["t"] = time.time()
+    return _CONF_CACHE["d"]
+
+def collect_stats():
+    """Compact stats for the matrix overlay (same sources as the neon screen)."""
+    c = conf_cached()
+    m = miner()
+    total = 0.0; connected = False
+    if m:
+        for a in m.get("algorithms", []) or []:
+            hr = a.get("hashrate", {}) or {}
+            total += num(hr.get("1min") if hr.get("1min") is not None else hr.get("now")) or 0
+            p = a.get("pool")
+            if isinstance(p, dict):
+                connected = bool(p.get("connected", False)) or str(p.get("status", "")).lower() in ("connected", "alive", "ok")
+        if not connected and m.get("algorithms") and total > 0:
+            connected = True
+    out = sh(["nvidia-smi", "--query-gpu=index,temperature.gpu", "--format=csv,noheader,nounits"], 8)
+    temps = []
+    for line in out.strip().splitlines():
+        p = [x.strip() for x in line.split(",")]
+        if len(p) >= 2 and p[0].isdigit():
+            temps.append((int(p[0]), num(p[1])))
+    try:
+        ipw = open("/var/lib/pearlos/initial-password").read().strip()
+    except Exception:
+        ipw = ""
+    return {"name": c.get("WORKER_NAME") or socket.gethostname(), "total": total,
+            "connected": bool(connected and total > 0), "miner": m is not None, "temps": temps,
+            "wallet_alert": os.path.exists("/var/lib/pearlos/wallet-alert"), "password": ipw,
+            "pool": c.get("POOL", "")}
+
+MX_CHARS = "ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱﾎﾃﾏｹﾒｴｶｷﾑﾕﾗｾﾈｽﾀﾇﾍ0123456789Z*=+-<>|"
+# green shades, dark tail -> bright head (truecolor)
+MX_SHADES = ["#003b00", "#005f00", "#008f11", "#00b315", "#00d615", "#00ff41", "#7dff9a", "#d8ffe0"]
+MX_FG = [f"\033[38;2;{int(h[1:3], 16)};{int(h[3:5], 16)};{int(h[5:7], 16)}m" for h in MX_SHADES]
+MX_BG = "\033[48;2;0;0;0m"
+
+class MatrixRain:
+    def __init__(self):
+        import random
+        self.rnd = random.Random()
+        self.cols = self.rows = 0
+        self.blank = (" ", -1, 0)
+        self.acc = []
+        self.prev = []      # previous frame: list of rows of (char, shade or -1 for blank, overlay flag)
+        self.cur = []
+        self.heads = []; self.speeds = []; self.lens = []; self.wait = []
+        self.glyphs = []
+        self.full = True
+
+    def resize(self, cols, rows):
+        if cols == self.cols and rows == self.rows:
+            return
+        r = self.rnd
+        self.cols, self.rows = cols, rows
+        self.heads = [int(r.uniform(-rows, rows)) for _ in range(cols)]
+        self.acc = [0.0] * cols
+        self.speeds = [r.uniform(0.35, 1.0) for _ in range(cols)]
+        self.lens = [r.randint(6, max(8, rows // 2)) for _ in range(cols)]
+        self.wait = [0] * cols
+        self.glyphs = [[r.choice(MX_CHARS) for _ in range(rows)] for _ in range(cols)]
+        self.prev = []
+        self.full = True
+
+    def step(self):
+        r = self.rnd
+        rnd = r.random; choice = r.choice; randrange = r.randrange; uni = r.uniform
+        rows = self.rows
+        heads = self.heads; wait = self.wait; acc = self.acc
+        for x in range(self.cols):
+            if wait[x] > 0:
+                wait[x] -= 1
+                continue
+            # heads move in whole rows, so between moves only the glyphs change
+            acc[x] += self.speeds[x]
+            if acc[x] < 1.0:
+                if rnd() < 0.08:
+                    self.glyphs[x][randrange(rows)] = choice(MX_CHARS)
+                continue
+            acc[x] -= 1.0
+            h = heads[x] + 1
+            if h - self.lens[x] > rows:
+                h = int(uni(-rows * 0.6, 0))
+                self.speeds[x] = uni(0.3, 0.9)
+                self.lens[x] = r.randint(6, max(8, rows // 2))
+                wait[x] = r.randint(0, 12)
+            heads[x] = h
+            if rnd() < 0.3:
+                self.glyphs[x][randrange(rows)] = choice(MX_CHARS)
+
+    def build(self, overlay):
+        """overlay: dict (x, y) -> (char, ansi_color) drawn on top of the rain."""
+        cols, rows = self.cols, self.rows
+        blank = self.blank
+        columns = []
+        for x in range(cols):
+            g = self.glyphs[x]
+            if self.wait[x] > 0:
+                columns.append([blank] * rows)
+                continue
+            head = self.heads[x]; ln = self.lens[x]
+            col = [blank] * rows
+            inv = 6.0 / max(1, ln)
+            for y in range(max(0, head - ln + 1), min(rows - 1, head) + 1):
+                d = head - y
+                if d < 1:
+                    shade = 7
+                else:
+                    shade = int(5 - d * inv)
+                    if shade < 0:
+                        shade = 0
+                col[y] = (g[y], shade, 0)
+            columns.append(col)
+        cur = [list(t) for t in zip(*columns)] if cols else []
+        for (x, y), o in overlay.items():
+            if 0 <= y < rows and 0 <= x < cols:
+                cur[y][x] = (o[0], o[1], 1)
+        self.cur = cur
+
+    def output(self):
+        cols, rows = self.cols, self.rows
+        parts = []
+        full = self.full or len(self.prev) != rows
+        if full:
+            parts.append(MX_BG + "\033[2J")
+        last_style = None
+        fg = MX_FG
+        prev = self.prev
+        for y in range(rows):
+            crow = self.cur[y]
+            if not full:
+                prow = prev[y]
+                if crow == prow:
+                    continue
+            else:
+                prow = None
+            x = 0
+            ys = str(y + 1)
+            while x < cols:
+                if not full and crow[x] == prow[x]:
+                    x += 1
+                    continue
+                start = x
+                ch, shade, ov = crow[x]
+                style = shade if ov else (shade | 16)
+                x += 1
+                run = [ch]
+                while x < cols and (full or crow[x] != prow[x]):
+                    ch, shade, ov = crow[x]
+                    st = shade if ov else (shade | 16)
+                    if st != style:
+                        break
+                    run.append(ch)
+                    x += 1
+                if style != last_style:
+                    if isinstance(style, str):
+                        parts.append(style)
+                    elif style & 16:
+                        sh_ = style & 15
+                        parts.append(fg[sh_] if sh_ < 8 else "")
+                    else:
+                        parts.append(style)
+                    last_style = style
+                parts.append("\033[" + ys + ";" + str(start + 1) + "H" + "".join(run))
+        self.prev = self.cur
+        self.full = False
+        return "".join(parts)
+
+def _mx_temp_color(t):
+    v = num(t)
+    if v is None:
+        return "\033[38;2;0;120;40m"
+    if v >= 80:
+        return "\033[38;2;255;56;96m"
+    if v >= 70:
+        return "\033[38;2;255;230;0m"
+    return "\033[38;2;125;255;154m"
+
+def matrix_box(stats, cols, rows, frame):
+    """Return overlay dict for a compact stats box centred on the screen."""
+    G = "\033[38;2;0;255;65m"; GB = "\033[1;38;2;160;255;180m"; DIM = "\033[38;2;0;150;50m"
+    BG = "\033[48;2;0;10;0m"
+    W = min(cols - 2, 46)
+    lines = []  # list of list of (text, color)
+    name = str(stats.get("name") or "PearlOS")[:W - 4]
+    lines.append([(name, GB)])
+    lines.append([("HASHRATE  ", DIM), (fmt_hash(stats.get("total")), GB)])
+    if stats.get("connected"):
+        lines.append([("POOL      ", DIM), ("CONNECTED" if frame % 8 < 6 else "CONNECTED ", "\033[1;38;2;57;255;20m")])
+    elif stats.get("miner"):
+        lines.append([("POOL      ", DIM), ("DISCONNECTED", "\033[1;38;2;255;56;96m")])
+    else:
+        lines.append([("POOL      ", DIM), ("DISCONNECTED", "\033[1;38;2;255;56;96m"), (" (miner down)", DIM)])
+    temps = stats.get("temps") or []
+    vals = [t for _, t in temps if t is not None]
+    mx = max(vals) if vals else None
+    lines.append([("MAX TEMP  ", DIM), (("-" if mx is None else f"{mx:.0f}C"), _mx_temp_color(mx))])
+    if temps:
+        per = []
+        for i, t in temps:
+            per.append((f"G{i} ", DIM))
+            per.append((("-" if t is None else f"{t:.0f}C") + "  ", _mx_temp_color(t)))
+        # wrap per-GPU temps to the box width
+        cur, curlen = [], 0
+        for txt, col in per:
+            if curlen + len(txt) > W - 4 and cur:
+                lines.append(cur); cur, curlen = [], 0
+            cur.append((txt, col)); curlen += len(txt)
+        if cur:
+            lines.append(cur)
+    else:
+        lines.append([("no NVIDIA GPUs detected", DIM)])
+    if stats.get("wallet_alert"):
+        lines.append([("!!! WALLET CHANGED - CHECK pearl.conf !!!", "\033[1;38;2;255;56;96m")])
+    if stats.get("password"):
+        lines.append([("SSH miner / ", DIM), (stats["password"], "\033[1;38;2;255;230;0m")])
+    H = len(lines) + 2
+    x0 = max(0, (cols - W) // 2)
+    y0 = max(0, (rows - H) // 2)
+    ov = {}
+    def put(x, y, ch, col):
+        if 0 <= x < cols and 0 <= y < rows:
+            ov[(x, y)] = (ch, BG + col)
+    put(x0, y0, "\u2554", G); put(x0 + W - 1, y0, "\u2557", G)
+    for x in range(x0 + 1, x0 + W - 1):
+        put(x, y0, "\u2550", G); put(x, y0 + H - 1, "\u2550", G)
+    put(x0, y0 + H - 1, "\u255a", G); put(x0 + W - 1, y0 + H - 1, "\u255d", G)
+    for i, parts in enumerate(lines):
+        y = y0 + 1 + i
+        put(x0, y, "\u2551", G); put(x0 + W - 1, y, "\u2551", G)
+        for x in range(x0 + 1, x0 + W - 1):
+            put(x, y, " ", G)
+        x = x0 + 2
+        for txt, col in parts:
+            for ch in txt:
+                if x >= x0 + W - 2:
+                    break
+                put(x, y, ch, col)
+                x += 1
+    return ov
+
+_WAKE = {"v": False}
+def _on_hup(signum, frame):
+    _WAKE["v"] = True
+    _CONF_CACHE["t"] = 0.0
+
 def main():
-    interval = max(0.5, float(os.environ.get("PEARL_DISPLAY_INTERVAL", "1")))  # ~1 fps
+    import signal
+    neon_interval = max(0.5, float(os.environ.get("PEARL_DISPLAY_INTERVAL", "1")))  # ~1 fps
+    fps = min(10.0, max(1.0, float(os.environ.get("PEARL_MATRIX_FPS", str(MATRIX_FPS)))))
     once = "--once" in sys.argv
+    force = None
+    if "--matrix" in sys.argv:
+        force = "matrix"
+    elif "--neon" in sys.argv:
+        force = "neon"
+    try:
+        signal.signal(signal.SIGHUP, _on_hup)
+    except Exception:
+        pass
     ping_cache = {"v": None, "t": 0}
     frame = 0
-    if not once:
-        sys.stdout.write("\033[?25l\033[2J")
+    mode = None
+    rain_anim = MatrixRain()
+    stats = {"t": 0.0, "d": None}
+    sys.stdout.write("\033[?25l\033[2J")
     try:
         while True:
+            t0 = time.monotonic()
+            new_mode = force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))
+            if new_mode != mode:
+                mode = new_mode
+                sys.stdout.write("\033[0m\033[2J\033[H")
+                rain_anim.full = True
+                rain_anim.prev = []
+                frame = 0
+            if mode == "matrix":
+                size = shutil.get_terminal_size((160, 45))
+                rain_anim.resize(max(20, size.columns), max(8, size.lines))
+                if stats["d"] is None or time.time() - stats["t"] > STATS_EVERY or _WAKE["v"]:
+                    try:
+                        stats["d"] = collect_stats()
+                    except Exception as e:
+                        stats["d"] = {"name": "PearlOS", "total": None, "connected": False, "miner": False, "temps": []}
+                    stats["t"] = time.time()
+                    _WAKE["v"] = False
+                rain_anim.step()
+                rain_anim.build(matrix_box(stats["d"], rain_anim.cols, rain_anim.rows, frame))
+                out = rain_anim.output()
+                sys.stdout.write(out); sys.stdout.flush()
+                frame += 1
+                if once:
+                    break
+                time.sleep(max(0.0, 1.0 / fps - (time.monotonic() - t0)))
+                continue
             if time.time() - ping_cache["t"] > 15:
                 ping_cache["v"] = pool_ping(conf().get("POOL", ""))
                 ping_cache["t"] = time.time()
@@ -377,12 +693,16 @@ def main():
             frame += 1
             if once:
                 break
-            time.sleep(interval)
+            # wake early if the mode changes
+            end = time.monotonic() + neon_interval
+            while time.monotonic() < end:
+                time.sleep(0.25)
+                if (force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))) != mode:
+                    break
     except KeyboardInterrupt:
         pass
     finally:
-        if not once:
-            sys.stdout.write("\033[?25h\033[0m\n")
+        sys.stdout.write("\033[?25h\033[0m\n")
 
 if __name__ == "__main__":
     main()

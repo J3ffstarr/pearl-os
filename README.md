@@ -51,7 +51,7 @@ Resulting miner command (3060 Ti rig example):
 
 ## 3. SSH and status
 - Find the rig IP on your router, or read it on the rig's screen.
-- SSH: ssh miner@RIG_IP   password: the random one shown on the rig screen (tty1) at first boot  (change it with passwd, or put
+- SSH: ssh miner@RIG_IP   default password: pearl  (change it with passwd, or put
   SSH_PASSWORD=newpassword in pearl.conf before first boot)
 - Status page: http://RIG_IP:8080   (JSON at http://RIG_IP:8080/api)
 - Miner log: journalctl -u pearl-miner -f   or /var/log/pearl/srbminer.log
@@ -174,3 +174,26 @@ and sets the next boot (once) to that stick. It refuses to write to the disk the
     sudo bash install-to-disk.sh --target /dev/sdX --conf pearl.conf.3dbrick
 
 --conf writes that config file to the stick as pearl.conf.
+
+## Display modes: neon and matrix (v2026.12.31-matrix)
+- DISPLAY_MODE=neon|matrix in pearl.conf sets the default (neon).
+- The dashboard's MATRIX / NEON button (or POST /api/display) saves the choice in /var/lib/pearlos/display-mode,
+  which overrides DISPLAY_MODE. The tty1 display picks it up within a fraction of a second. The miner is not restarted
+  (pearl.conf is deliberately not rewritten, because the watchdog restarts the miner when pearl.conf changes).
+- matrix: full-screen green digital rain on tty1 with a stats box (rig name, total hashrate, pool CONNECTED/DISCONNECTED,
+  max temp, per-GPU temps, plus the SSH password while it is still the first-boot one, and a WALLET CHANGED warning).
+  About 6 fps, text only, Nice=19.
+
+## Updating a rig over the network (no reflash)
+Rigs flashed with v2026.12.31-wifi do not have pearl-update yet. Run this once over SSH on the rig:
+
+    curl -fsSL https://github.com/J3ffstarr/pearl-os/releases/latest/download/pearl-update | sudo bash
+
+After that: `sudo pearl-update` (latest) or `sudo pearl-update <tag>`, or token-protected POST /api/update {"tag": "..."}.
+pearl-update downloads the release's overlay tarball, checks its sha256, backs up the replaced files to
+/var/lib/pearlos/update-backup/, installs them, and restarts only pearl-display and pearl-status. It never writes pearl.conf.
+
+Extra control endpoints (Authorization: Bearer <CONTROL_TOKEN>):
+- POST /api/display  body {"mode":"neon"} or {"mode":"matrix"}
+- POST /api/update   body {} or {"tag":"v2026.12.31-matrix"}
+- GET /api/stats now also returns display_mode and pearlos_version.

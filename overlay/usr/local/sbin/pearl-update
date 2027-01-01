@@ -1,0 +1,85 @@
+#!/bin/bash
+# pearl-update: update PearlOS programs over the network, without reflashing.
+#
+#   sudo pearl-update              install the latest release's overlay update
+#   sudo pearl-update <tag>        install a specific release, e.g. v2026.12.31-matrix
+#
+# Downloads pearlos-overlay-<tag>.tar.gz and its .sha256 from the GitHub release,
+# checks the sha256, installs the files, and restarts only pearl-display and
+# pearl-status. The miner keeps running. pearl.conf is never touched.
+# First install on a rig that does not have this script yet (run over SSH):
+#   curl -fsSL https://github.com/J3ffstarr/pearl-os/releases/latest/download/pearl-update | sudo bash
+set -euo pipefail
+
+REPO="${PEARL_UPDATE_REPO:-J3ffstarr/pearl-os}"
+TAG="${1:-${PEARL_UPDATE_TAG:-latest}}"
+LOG=/var/log/pearl/update.log
+mkdir -p /var/log/pearl 2>/dev/null || true
+say() { echo "[pearl-update] $*" | tee -a "$LOG" >&2; }
+die() { say "ERROR: $*"; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "run as root: sudo pearl-update"
+case "$TAG" in *[!A-Za-z0-9._-]*) die "bad release tag";; esac
+
+if [ "$TAG" = latest ]; then
+  URL_BASE="https://github.com/$REPO/releases/latest/download"
+else
+  URL_BASE="https://github.com/$REPO/releases/download/$TAG"
+fi
+
+WORK=$(mktemp -d /tmp/pearl-update.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+
+say "downloading update ($TAG) from $URL_BASE"
+curl -fsSL --retry 3 </dev/null -o "$WORK/manifest.txt" "$URL_BASE/overlay-manifest.txt" \
+  || die "could not download overlay-manifest.txt (no internet, or release missing)"
+ASSET=$(awk -F= '/^asset=/{print $2}' "$WORK/manifest.txt" | tr -d '\r' | head -1)
+RTAG=$(awk -F= '/^tag=/{print $2}' "$WORK/manifest.txt" | tr -d '\r' | head -1)
+[ -n "$ASSET" ] || die "manifest has no asset"
+case "$ASSET" in *[!A-Za-z0-9._-]*|*..*) die "bad asset name in manifest";; esac
+
+curl -fsSL --retry 3 </dev/null -o "$WORK/$ASSET" "$URL_BASE/$ASSET" || die "could not download $ASSET"
+curl -fsSL --retry 3 </dev/null -o "$WORK/$ASSET.sha256" "$URL_BASE/$ASSET.sha256" || die "could not download $ASSET.sha256"
+( cd "$WORK" && sha256sum -c --quiet "$ASSET.sha256" ) || die "sha256 mismatch for $ASSET - nothing installed"
+say "sha256 OK: $ASSET"
+
+mkdir -p "$WORK/x"
+tar -tzf "$WORK/$ASSET" | grep -Eq '(^/|(^|/)\.\.(/|$))' && die "unsafe paths in archive"
+tar -xzf "$WORK/$ASSET" -C "$WORK/x" --no-same-owner
+SRC="$WORK/x/overlay"
+[ -d "$SRC" ] || die "archive has no overlay/ directory"
+
+# Never install configuration or secrets.
+if find "$SRC" -name 'pearl.conf*' -o -name '*.key' | grep -q .; then
+  say "note: archive contains config files; they are skipped"
+fi
+
+BACKUP="/var/lib/pearlos/update-backup/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP"
+COUNT=0
+while IFS= read -r -d '' f; do
+  rel="${f#$SRC/}"
+  case "$rel" in
+    etc/pearl/*) continue ;;
+    usr/local/sbin/*|etc/systemd/system/*|etc/profile.d/*|etc/NetworkManager/dispatcher.d/*) ;;
+    *) say "skip unexpected file: $rel"; continue ;;
+  esac
+  dst="/$rel"
+  if [ -e "$dst" ]; then mkdir -p "$BACKUP/$(dirname "$rel")"; cp -a "$dst" "$BACKUP/$rel"; fi
+  mkdir -p "$(dirname "$dst")"
+  mode=0755
+  case "$rel" in etc/*) mode=0644;; esac
+  install -m "$mode" "$f" "$dst.new"
+  mv -f "$dst.new" "$dst"
+  COUNT=$((COUNT + 1))
+done < <(find "$SRC" -type f -print0)
+[ "$COUNT" -gt 0 ] || die "nothing to install"
+say "installed $COUNT files (backup of previous files: $BACKUP)"
+
+[ -n "$RTAG" ] && echo "$RTAG" > /etc/pearl/version
+chmod 0755 /usr/local/sbin/pearl-* 2>/dev/null || true
+
+systemctl daemon-reload || true
+systemctl restart pearl-status.service || say "warning: could not restart pearl-status"
+systemctl restart pearl-display.service || say "warning: could not restart pearl-display"
+say "done: PearlOS ${RTAG:-updated}. Miner was not restarted."

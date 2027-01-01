@@ -386,7 +386,68 @@ def stats_view(d):
     return {"rig": d.get("worker"), "hostname": d.get("hostname"), "uptime": d.get("uptime"),
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
-            "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time")}
+            "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
+            "display_mode": display_mode(), "pearlos_version": pearlos_version()}
+
+# ---------------- display mode (neon | matrix) ----------------
+DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
+DISPLAY_MODES = ("neon", "matrix")
+PEARLOS_VERSION_FILE = "/etc/pearl/version"
+
+def display_mode():
+    try:
+        with open(DISPLAY_MODE_FILE) as f:
+            m = f.read(32).strip().lower()
+        if m in DISPLAY_MODES:
+            return m
+    except Exception:
+        pass
+    c, _ = conf()
+    m = (c.get("DISPLAY_MODE") or "neon").strip().lower()
+    return m if m in DISPLAY_MODES else "neon"
+
+def set_display_mode(mode):
+    mode = str(mode or "").strip().lower()
+    if mode not in DISPLAY_MODES:
+        return 400, {"error": "mode must be neon or matrix"}
+    try:
+        os.makedirs(os.path.dirname(DISPLAY_MODE_FILE), exist_ok=True)
+        tmp = DISPLAY_MODE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(mode + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, DISPLAY_MODE_FILE)
+    except Exception as e:
+        return 500, {"error": f"could not save display mode: {e}"}
+    # nudge the display (it also re-reads the file every frame / 0.25 s)
+    subprocess.run(["systemctl", "kill", "-s", "HUP", "pearl-display.service"], capture_output=True)
+    return 200, {"ok": True, "display_mode": mode, "miner_restarted": False}
+
+def pearlos_version():
+    try:
+        return open(PEARLOS_VERSION_FILE).read().strip()
+    except Exception:
+        return "unknown"
+
+UPDATE_STATE = {"running": False, "started": None, "result": None}
+
+def start_update(tag=None):
+    if not os.path.exists("/usr/local/sbin/pearl-update"):
+        return 501, {"error": "pearl-update is not installed on this rig yet; run the SSH one-liner once"}
+    if UPDATE_STATE["running"]:
+        return 409, {"error": "an update is already running"}
+    cmd = ["/usr/local/sbin/pearl-update"]
+    if tag:
+        tag = str(tag)
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tag):
+            return 400, {"error": "bad tag"}
+        cmd.append(tag)
+    # detached so restarting pearl-status does not kill the update
+    logf = open("/var/log/pearl/update.log", "a")
+    subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    UPDATE_STATE.update(running=True, started=time.time())
+    return 202, {"ok": True, "message": "update started; see /var/log/pearl/update.log", "version": pearlos_version()}
 
 class H(BaseHTTPRequestHandler):
     def _authed(self):
@@ -438,11 +499,25 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
             return self._json(code, {"error": msg})
+        if path in ("/api/display", "/api/update"):
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(n, 65536)).decode() if n else ""
+                body = json.loads(raw) if raw.strip() else {}
+                if not isinstance(body, dict):
+                    raise ValueError
+            except Exception:
+                return self._json(400, {"error": "invalid JSON"})
+            if path == "/api/display":
+                code, res = set_display_mode(body.get("mode"))
+            else:
+                code, res = start_update(body.get("tag"))
+            return self._json(code, res)
         if path == "/api/miner/restart":
             r = subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True, text=True)
             return self._json(200 if r.returncode == 0 else 500, {"ok": r.returncode == 0})

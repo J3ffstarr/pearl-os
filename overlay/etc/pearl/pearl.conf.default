@@ -108,3 +108,8 @@ RIG_PROFILE=portable
 # ---- Control API (for the web dashboard) ----
 # Leave empty to disable POST /api/oc and POST /api/miner/restart.
 #CONTROL_TOKEN=
+
+# ---- Display mode ----
+# Screen on tty1: neon (default, SquachWatch-style status screen) or matrix (green digital rain with a stats box).
+# The dashboard Matrix/Neon button saves its choice in /var/lib/pearlos/display-mode, which overrides this.
+DISPLAY_MODE=neon
