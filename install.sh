@@ -23,7 +23,7 @@ else
   for m in dev proc sys; do mount --bind /$m "$ROOT/$m"; done
   rm -f "$ROOT/etc/resolv.conf"; cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
   trap 'for m in dev proc sys; do umount -lf "$ROOT/$m" 2>/dev/null || true; done' EXIT
-  chroot "$ROOT" bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y linux-generic grub-pc-bin grub-efi-amd64-bin '$NVIDIA_PKG' openssh-server python3 curl ca-certificates pciutils ethtool htop nano jq xz-utils dosfstools network-manager wpasupplicant iw wireless-regdb linux-firmware rfkill fail2ban ufw iputils-ping"
+  chroot "$ROOT" bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y linux-generic grub-pc-bin grub-efi-amd64-bin '$NVIDIA_PKG' openssh-server python3 curl ca-certificates pciutils ethtool htop nano jq xz-utils dosfstools efibootmgr network-manager wpasupplicant iw wireless-regdb linux-firmware rfkill fail2ban ufw iputils-ping"
 fi
 
 CH() { if [ -z "$ROOT" ]; then bash -c "$1"; else chroot "$ROOT" bash -c "$1"; fi; }
@@ -59,7 +59,8 @@ fi
 
 # disable cloud-init network surprises? keep netplan DHCP default
 CH 'rm -f /etc/ssh/sshd_config.d/60-cloudimg-settings.conf; rm -f /etc/ssh/ssh_host_*' # host keys are generated per rig on first boot
-CH 'systemctl enable ssh fail2ban pearl-sshkeys NetworkManager pearl-boot pearl-display pearl-fan pearl-safety pearl-miner pearl-watchdog pearl-status pearl-gpu-recover.timer'
+CH 'systemctl enable pearl-bootorder.service 2>/dev/null || true'
+CH 'systemctl enable ssh fail2ban pearl-sshkeys NetworkManager pearl-boot pearl-display pearl-fan pearl-safety pearl-miner pearl-watchdog pearl-status pearl-gpu-recover.timer pearl-report pearl-netwatch'
 CH 'systemctl disable apt-daily.timer apt-daily-upgrade.timer unattended-upgrades 2>/dev/null || true'
 CH 'systemctl set-default multi-user.target'
 CH 'systemctl mask getty@tty1.service 2>/dev/null || true'  # tty1 shows the PearlOS display; tty2 is a login
@@ -82,6 +83,15 @@ unmanaged-devices=interface-name:docker*;interface-name:veth*
 EOF
 mkdir -p "$(R /etc/NetworkManager/dispatcher.d)"; install -m 0755 "$SRC/overlay/etc/NetworkManager/dispatcher.d/90-pearl-last-wifi" "$(R /etc/NetworkManager/dispatcher.d/90-pearl-last-wifi)"
 chmod 0755 "$(R /etc/NetworkManager/dispatcher.d/90-pearl-last-wifi)"
+mkdir -p "$(R /etc/NetworkManager/conf.d)"
+install -m 0644 "$SRC/overlay/etc/NetworkManager/conf.d/pearl-wifi-powersave.conf" "$(R /etc/NetworkManager/conf.d/pearl-wifi-powersave.conf)"
+mkdir -p "$(R /etc/systemd/logind.conf.d)" "$(R /etc/modules-load.d)"
+install -m 0644 "$SRC/overlay/etc/systemd/logind.conf.d/pearl-power.conf" "$(R /etc/systemd/logind.conf.d/pearl-power.conf)"
+install -m 0644 "$SRC/overlay/etc/modules-load.d/pearl-acpi-button.conf" "$(R /etc/modules-load.d/pearl-acpi-button.conf)"
+mkdir -p "$(R /etc/systemd/system.conf.d)"
+printf "[Manager]\nDefaultTimeoutStopSec=10s\n" > "$(R /etc/systemd/system.conf.d/pearl-fast-stop.conf)"
+install -m 0644 "$SRC/overlay/etc/pearl/update-signing.pub" "$(R /etc/pearl/update-signing.pub)"
+echo "${PEARLOS_VERSION:-v2027.01.01-report}" > "$(R /etc/pearl/version)"
 CH 'systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true'
 CH 'systemctl enable NetworkManager-wait-online.service 2>/dev/null || true'
 

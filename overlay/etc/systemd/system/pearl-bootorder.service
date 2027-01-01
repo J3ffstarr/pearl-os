@@ -1,0 +1,13 @@
+[Unit]
+Description=PearlOS keep itself first in the UEFI boot order
+After=multi-user.target
+ConditionPathExists=/sys/firmware/efi/efivars
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pearl-bootorder.sh
+TimeoutStartSec=60
+Nice=19
+
+[Install]
+WantedBy=multi-user.target

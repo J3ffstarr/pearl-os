@@ -363,7 +363,7 @@ def render(ping_cache, frame):
         bx.row(f" {pad('', 4)}{tc(T['accent'])}{pad('Total', 22)}{R}{tc(T['primary'])}{B}{pad(fmt_hash(total), 13, True)}{R}"
                f"{'':>25}{tc(T['text'])}{pad(f'{tot_p:.0f}W', 8, True)}{R}")
     bx.sep()
-    bx.row(f" {tc(T['dim'])}tty2 (Alt+F2): login   |   web: http://<rig-ip>:{c.get('WEB_PORT', '8080')}   |   config: pearl.conf on PEARLOS   |   THEME=VAPORWAVE / CYBERGREEN / AMBER{R}")
+    bx.row(f" {tc(T['dim'])}[F3] Wi-Fi   |   tty2 (Alt+F2): login   |   web: http://<rig-ip>:{c.get('WEB_PORT', '8080')}   |   config: pearl.conf on PEARLOS   |   THEME=VAPORWAVE / CYBERGREEN / AMBER{R}")
     bx.bottom()
     bg = tc(T["bg"], bg=True)
     return bg + "\033[H" + "\n".join(l + bg + "\033[K" for l in bx.lines) + "\n\033[J" + R
@@ -672,6 +672,7 @@ def matrix_box(stats, cols, rows, frame):
         lines.append([(stxt[:W - 4], "[1;38;2;255;230;0m")])
     if stats.get("wallet_alert"):
         lines.append([("!!! WALLET CHANGED - CHECK pearl.conf !!!", "\033[1;38;2;255;56;96m")])
+    lines.append([("[F3] Wi-Fi", DIM)])
     if stats.get("password"):
         lines.append([("SSH miner / ", DIM), (stats["password"], "\033[1;38;2;255;230;0m")])
     H = len(lines) + 2
@@ -699,6 +700,90 @@ def matrix_box(stats, cols, rows, frame):
                 x += 1
     return ov
 
+
+# ======================= F3 Wi-Fi hotkey =======================
+# Linux console sends ESC [ [ C for F3; xterm-style terminals send ESC O R or ESC [ 1 3 ~.
+F3_SEQS = (b"\x1b[[C", b"\x1bOR", b"\x1b[13~")
+_KB = {"fd": None, "saved": None, "buf": b""}
+
+def quiet_console():
+    """Stop kernel messages (e.g. driver notices) from printing over the tty1 display."""
+    try:
+        with open("/proc/sys/kernel/printk", "w") as f:
+            f.write("1 4 1 7\n")
+    except Exception:
+        pass
+
+def kb_setup():
+    """Put tty1 keyboard into cbreak mode so F3 reaches this app (Alt+F1/F2 VT switching still works)."""
+    try:
+        import termios, tty
+        fd = sys.stdin.fileno()
+        if not os.isatty(fd):
+            return
+        _KB["saved"] = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        _KB["fd"] = fd
+    except Exception:
+        _KB["fd"] = None
+
+def kb_restore():
+    try:
+        import termios
+        if _KB["fd"] is not None and _KB["saved"] is not None:
+            termios.tcsetattr(_KB["fd"], termios.TCSADRAIN, _KB["saved"])
+    except Exception:
+        pass
+
+def kb_f3_pressed():
+    """Non-blocking check for F3. Reads only what is already waiting (no busy loop)."""
+    fd = _KB["fd"]
+    if fd is None:
+        return False
+    import select
+    try:
+        while select.select([fd], [], [], 0)[0]:
+            data = os.read(fd, 64)
+            if not data:
+                break
+            _KB["buf"] += data
+    except Exception:
+        return False
+    buf = _KB["buf"]
+    hit = any(seq in buf for seq in F3_SEQS)
+    _KB["buf"] = b"" if hit else buf[-8:]
+    return hit
+
+def kb_wait(seconds):
+    """Sleep up to `seconds`, returning True early if F3 was pressed."""
+    fd = _KB["fd"]
+    end = time.monotonic() + seconds
+    if fd is None:
+        time.sleep(max(0.0, seconds))
+        return False
+    import select
+    while True:
+        if kb_f3_pressed():
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            select.select([fd], [], [], min(left, 0.5))
+        except Exception:
+            time.sleep(min(left, 0.5))
+
+def open_wifi_ui():
+    kb_restore()
+    sys.stdout.write("\033[0m\033[2J\033[H\033[?25h"); sys.stdout.flush()
+    try:
+        subprocess.run(["/usr/bin/python3", "/usr/local/sbin/pearl-wifi-ui.py"], timeout=900)
+    except Exception:
+        pass
+    kb_setup()
+    _KB["buf"] = b""
+    sys.stdout.write("\033[0m\033[2J\033[H\033[?25l"); sys.stdout.flush()
+
 _WAKE = {"v": False}
 def _on_hup(signum, frame):
     _WAKE["v"] = True
@@ -724,8 +809,16 @@ def main():
     rain_anim = MatrixRain()
     stats = {"t": 0.0, "d": None}
     sys.stdout.write("\033[?25l\033[2J")
+    if not once:
+        quiet_console()
+        kb_setup()
     try:
         while True:
+            if not once and kb_f3_pressed():
+                open_wifi_ui()
+                rain_anim.full = True
+                rain_anim.prev = []
+                stats["t"] = 0.0
             t0 = time.monotonic()
             new_mode = force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))
             if new_mode != mode:
@@ -751,7 +844,11 @@ def main():
                 frame += 1
                 if once:
                     break
-                time.sleep(max(0.0, 1.0 / fps - (time.monotonic() - t0)))
+                if kb_wait(max(0.0, 1.0 / fps - (time.monotonic() - t0))):
+                    open_wifi_ui()
+                    rain_anim.full = True
+                    rain_anim.prev = []
+                    stats["t"] = 0.0
                 continue
             if time.time() - ping_cache["t"] > 15:
                 ping_cache["v"] = pool_ping(conf().get("POOL", ""))
@@ -767,12 +864,15 @@ def main():
             # wake early if the mode changes
             end = time.monotonic() + neon_interval
             while time.monotonic() < end:
-                time.sleep(0.25)
+                if kb_wait(min(0.25, max(0.0, end - time.monotonic()))):
+                    open_wifi_ui()
+                    break
                 if (force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))) != mode:
                     break
     except KeyboardInterrupt:
         pass
     finally:
+        kb_restore()
         sys.stdout.write("\033[?25h\033[0m\n")
 
 if __name__ == "__main__":
