@@ -239,3 +239,11 @@ pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and set
   running pearl-update once to v2026.12.31-safety installs the signing-aware pearl-update and public key, after which all
   updates require a valid Ed25519 signature.
 - New token-protected endpoints: POST /api/safety/ack, POST /api/safety/revert.
+
+## Mining sheets & miner versions (v2026.12.31-sheets)
+- **POST /api/sheet** (token-protected): writes a runtime mining sheet to /var/lib/pearlos/sheet.json (coin, algo,
+  miner_version, pools with failover, wallet, worker_template, password, tls, extra_args, optional oc) and restarts
+  only pearl-miner.service. pearl.conf is not modified so the watchdog does not fight it.
+- **GET /api/miner/versions** and **POST /api/miner/version** (token-protected): download a specific SRBMiner-Multi
+  version from its official GitHub release, verify SHA-256 (or record hash on first download with a warning if upstream
+  publishes no checksum), keep versions side-by-side under /opt/pearl/srbminer/, switch active version, or revert.

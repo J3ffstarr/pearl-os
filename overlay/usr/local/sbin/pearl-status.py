@@ -280,6 +280,18 @@ def _load_safety():
 
 SAFETY = _load_safety()
 
+def _load_miner_ver():
+    for cand in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-miner-version.py"),
+                 "/usr/local/sbin/pearl-miner-version.py"):
+        if os.path.exists(cand):
+            spec = _ilu.spec_from_file_location("pearl_miner_ver", cand)
+            mod = _ilu.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+MINER_VER = _load_miner_ver()
+
 OC_KEYS = {"power_limit": "POWER_LIMIT", "core_offset": "CORE_OFFSET", "mem_offset": "MEM_OFFSET",
            "lock_core_clock": "LOCK_CORE_CLOCK", "lock_mem_clock": "LOCK_MEM_CLOCK", "fan": "FAN"}
 
@@ -449,7 +461,7 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), **fan_view()}
+            "display_mode": display_mode(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
@@ -700,7 +712,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
@@ -708,6 +720,45 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/safety/ack":
             rev = SAFETY.ack_revert() if SAFETY else None
             return self._json(200, {"ok": True, "last_revert": rev})
+        if path == "/api/sheet":
+            if not MINER_VER:
+                return self._json(500, {"error": "sheet manager not installed"})
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(min(n, 65536)).decode() or "{}")
+            except Exception:
+                return self._json(400, {"error": "invalid JSON"})
+            try:
+                res = MINER_VER.apply_sheet(body)
+                if isinstance(body.get("oc"), dict) and body["oc"]:
+                    oc_code, oc_res = apply_oc(body["oc"])
+                    res["oc_result"] = oc_res
+                return self._json(200, res)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": str(e)})
+        if path == "/api/miner/version":
+            if not MINER_VER:
+                return self._json(500, {"error": "miner version manager not installed"})
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(min(n, 65536)).decode() or "{}")
+            except Exception:
+                return self._json(400, {"error": "invalid JSON"})
+            try:
+                if body.get("action") == "revert":
+                    res = MINER_VER.revert_version()
+                    return self._json(200 if res.get("ok") else 400, res)
+                ver = body.get("version")
+                if not ver:
+                    return self._json(400, {"error": "version is required"})
+                res = MINER_VER.switch_version(ver, url_override=body.get("url_override"), skip_download=bool(body.get("skip_download")))
+                return self._json(200, res)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            except Exception as e:
+                return self._json(500, {"error": str(e)})
         if path == "/api/safety/revert":
             rev = SAFETY.revert_to_lkg("manual revert via API") if SAFETY else None
             return self._json(200, {"ok": True, "last_revert": rev})
@@ -747,7 +798,14 @@ class H(BaseHTTPRequestHandler):
         if not self._authed():
             return self._deny()
         d = collect()
-        if self.path.split("?")[0].rstrip("/") == "/api/stats":
+        p_clean = self.path.split("?")[0].rstrip("/")
+        if p_clean == "/api/miner/versions":
+            d = MINER_VER.version_state() if MINER_VER else {"installed": [], "active": None}
+            body = json.dumps(d, indent=1).encode(); ct = "application/json"
+            self.send_response(200); self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            return
+        if p_clean == "/api/stats":
             d = stats_view(d)
             body = json.dumps(d, indent=1).encode(); ct = "application/json"
         elif self.path.startswith("/api"):

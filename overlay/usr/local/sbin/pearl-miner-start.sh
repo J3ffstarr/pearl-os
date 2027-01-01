@@ -12,7 +12,13 @@ done
 ip route show default 2>/dev/null | grep -q default || log "no network connection yet, starting miner anyway"
 log "using config $PEARL_CONF"
 
-VER=$(cfg_default SRBMINER_VERSION 4.0.1)
+WORKER_BASE=$(cfg WORKER_NAME); [ -z "$WORKER_BASE" ] && WORKER_BASE=$(hostname)
+SHEET_MINER_VERSION=""; SHEET_POOL=""; SHEET_POOL_BACKUP=""; SHEET_WALLET=""
+SHEET_ALGO=""; SHEET_PASSWORD=""; SHEET_TLS=""; SHEET_EXTRA_ARGS=""; SHEET_WORKER=""
+if [ -x /usr/local/sbin/pearl-miner-version.py ]; then
+  eval "$(/usr/local/sbin/pearl-miner-version.py --print-env "$WORKER_BASE" 2>/dev/null || true)"
+fi
+VER="${SHEET_MINER_VERSION:-$(cfg_default SRBMINER_VERSION 4.0.1)}"
 MD5=$(cfg SRBMINER_MD5)
 VTAG=${VER//./-}
 DIR=/opt/pearl/srbminer/SRBMiner-Multi-${VTAG}
