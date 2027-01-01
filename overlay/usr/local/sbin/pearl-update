@@ -80,6 +80,13 @@ say "installed $COUNT files (backup of previous files: $BACKUP)"
 chmod 0755 /usr/local/sbin/pearl-* 2>/dev/null || true
 
 systemctl daemon-reload || true
+# services added by an update (e.g. pearl-fan) must be enabled and started; running ones are left alone
+for svc in pearl-fan.service; do
+  if [ -f "/etc/systemd/system/$svc" ]; then
+    systemctl enable "$svc" >/dev/null 2>&1 || true
+    systemctl is-active --quiet "$svc" || systemctl start "$svc" || say "warning: could not start $svc"
+  fi
+done
 systemctl restart pearl-status.service || say "warning: could not restart pearl-status"
 systemctl restart pearl-display.service || say "warning: could not restart pearl-display"
 say "done: PearlOS ${RTAG:-updated}. Miner was not restarted."

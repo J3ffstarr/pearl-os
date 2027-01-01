@@ -109,3 +109,18 @@ RIG_PROFILE=portable
 # Screen on tty1: neon (default, SquachWatch-style status screen) or matrix (green digital rain with a stats box).
 # The dashboard Matrix/Neon button saves its choice in /var/lib/pearlos/display-mode, which overrides this.
 DISPLAY_MODE=neon
+
+# ---- Smart fan control (pearl-fan service) ----
+# FAN_MODE=auto    fan curve below drives the fans (default)
+# FAN_MODE=manual  fixed fan speed(s) from FAN= above (per GPU list allowed)
+# FAN_MODE=default let the NVIDIA driver control the fans
+# The dashboard can change these live; its choice is saved in /var/lib/pearlos/fan-control.json and overrides this file.
+FAN_MODE=auto
+# Curve points temp:fan%, 2-10 points. Per-GPU override: FAN_CURVE_GPU0=...
+FAN_CURVE="40:40,55:55,65:75,72:90,78:100"
+# Lowest fan speed in auto mode
+FAN_MIN=40
+# At or above this core temperature the fans go to 100%
+FAN_CRIT_TEMP=80
+# Same for memory temperature, when the GPU reports it
+FAN_CRIT_MEM_TEMP=100

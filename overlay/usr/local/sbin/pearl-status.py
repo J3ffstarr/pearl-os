@@ -308,7 +308,9 @@ def apply_oc(body):
     c, path = conf()
     n = max(gpu_count(), 1)
     gpus = body.get("gpus")
-    if not isinstance(gpus, list) or not gpus:
+    if gpus is None and isinstance(body.get("fan_curve"), list):
+        gpus = []
+    if not isinstance(gpus, list) or (not gpus and not isinstance(body.get("fan_curve"), list)):
         return 400, {"error": "expected JSON {\"gpus\": [{\"index\": 0, ...}]}"}
     updates = {}
     lists = {k: read_list(c, v, n) for k, v in OC_KEYS.items()}
@@ -357,15 +359,41 @@ def apply_oc(body):
                 return 400, {"error": "fan_curve values out of range"}
             curve.append(f"{t}:{f}")
         updates["FAN_CURVE"] = ",".join(curve)
+    # Fan settings go to the runtime file read by pearl-fan (no pearl.conf write, no miner restart).
+    fan_changed = {}
+    if "FAN_CURVE" in updates:
+        fan_changed["curve"] = [[int(x.split(":")[0]), int(x.split(":")[1])] for x in updates.pop("FAN_CURVE").split(",")]
+    if "FAN" in updates:
+        try:
+            fan_changed["manual"] = [int(x) if x.strip() else 0 for x in updates.pop("FAN").split(",")]
+            fan_changed["mode"] = "manual"
+        except Exception:
+            pass
+    if fan_changed:
+        rt = fan_runtime()
+        rt.update(fan_changed)
+        try:
+            os.makedirs(os.path.dirname(FAN_RUNTIME_FILE), exist_ok=True)
+            tmp = FAN_RUNTIME_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(rt, f)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, FAN_RUNTIME_FILE)
+        except Exception as e:
+            return 500, {"error": f"could not save fan settings: {e}"}
+    miner_restarted = False
     if updates:
         updates["PROFILE"] = "manual"
         try:
             write_conf_keys(path, updates)
         except Exception as e:
             return 500, {"error": f"could not write {path}: {e}"}
-    # offsets and fan are applied by SRBMiner at start; restart miner to apply everything
-    subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True)
-    return 200, {"ok": True, "saved": updates, "applied": results, "config": path, "miner_restarted": True}
+        # offsets are applied by SRBMiner at start; restart miner to apply everything
+        subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True)
+        miner_restarted = True
+    saved = dict(updates)
+    saved.update({"fan_" + k: v for k, v in fan_changed.items()})
+    return 200, {"ok": True, "saved": saved, "applied": results, "config": path, "miner_restarted": miner_restarted}
 
 def stats_view(d):
     total = 0.0
@@ -387,7 +415,7 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "pearlos_version": pearlos_version()}
+            "display_mode": display_mode(), "pearlos_version": pearlos_version(), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
@@ -449,6 +477,137 @@ def start_update(tag=None):
     UPDATE_STATE.update(running=True, started=time.time())
     return 202, {"ok": True, "message": "update started; see /var/log/pearl/update.log", "version": pearlos_version()}
 
+# ---------------- fan control (pearl-fan service) ----------------
+FAN_RUNTIME_FILE = "/var/lib/pearlos/fan-control.json"
+FAN_STATUS_FILE = "/run/pearl/fan-status.json"
+FAN_DEFAULT_CURVE = "40:40,55:55,65:75,72:90,78:100"
+FAN_MODES = ("auto", "manual", "default")
+
+def _fan_curve_points(curve):
+    if isinstance(curve, str):
+        pts = []
+        for it in [x for x in curve.replace(";", ",").split(",") if x.strip()]:
+            if ":" not in it:
+                raise ValueError("curve points must be temp:fan")
+            a, b = it.split(":", 1)
+            pts.append([float(a), float(b)])
+    elif isinstance(curve, list):
+        pts = []
+        for it in curve:
+            if not isinstance(it, (list, tuple)) or len(it) != 2:
+                raise ValueError("curve points must be [temp, fan]")
+            pts.append([float(it[0]), float(it[1])])
+    else:
+        raise ValueError("bad curve")
+    if not (2 <= len(pts) <= 10):
+        raise ValueError("curve needs 2-10 points")
+    for t, f in pts:
+        if not (0 <= t <= 120 and 0 <= f <= 100):
+            raise ValueError("curve temps must be 0-120 and fan 0-100")
+    pts.sort()
+    for a, b in zip(pts, pts[1:]):
+        if a[0] == b[0]:
+            raise ValueError("curve temps must be different")
+    return [[int(round(t)), int(round(f))] for t, f in pts]
+
+def fan_runtime():
+    try:
+        with open(FAN_RUNTIME_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+def fan_settings():
+    c, _ = conf()
+    rt = fan_runtime()
+    mode = str(rt.get("mode") or c.get("FAN_MODE") or "auto").strip().lower()
+    if mode not in FAN_MODES:
+        mode = "auto"
+    try:
+        curve = _fan_curve_points(rt.get("curve") or c.get("FAN_CURVE") or FAN_DEFAULT_CURVE)
+    except Exception:
+        curve = _fan_curve_points(FAN_DEFAULT_CURVE)
+    def fnum_(v, d):
+        try:
+            return float(v)
+        except Exception:
+            return d
+    fan_min = fnum_(rt.get("min") if rt.get("min") is not None else c.get("FAN_MIN"), 40)
+    crit = fnum_(rt.get("crit") if rt.get("crit") is not None else c.get("FAN_CRIT_TEMP"), 80)
+    return mode, curve, fan_min, crit
+
+def fan_status():
+    try:
+        with open(FAN_STATUS_FILE) as f:
+            d = json.load(f)
+        d["stale"] = time.time() - float(d.get("time", 0)) > 30
+        return d
+    except Exception:
+        return {"failsafe": None, "stale": True, "gpus": [], "reason": "pearl-fan status not available"}
+
+def fan_view():
+    mode, curve, fan_min, crit = fan_settings()
+    st = fan_status()
+    svc = sh(["systemctl", "is-active", "pearl-fan"], 4).strip() or "unknown"
+    failsafe = bool(st.get("failsafe")) or st.get("stale") or svc not in ("active", "unknown")
+    reason = st.get("reason") or ""
+    if st.get("stale") and not reason:
+        reason = "pearl-fan is not reporting (fans should be at 100%)"
+    elif svc not in ("active", "unknown") and not reason:
+        reason = f"pearl-fan service is {svc}"
+    return {"fan_mode": mode, "fan_curve": curve, "fan_min": fan_min, "fan_crit_temp": crit,
+            "fan_service": svc, "fan_failsafe": failsafe, "fan_failsafe_reason": reason,
+            "fan_method": st.get("method"),
+            "fans": [{"index": g.get("index"), "target": g.get("target"), "actual": g.get("actual"),
+                      "temp": g.get("temp"), "mem_temp": g.get("mem_temp"), "emergency": g.get("emergency")}
+                     for g in st.get("gpus", []) if isinstance(g, dict)]}
+
+def set_fan(body):
+    rt = fan_runtime()
+    changed = {}
+    if "mode" in body and body["mode"] is not None:
+        m = str(body["mode"]).strip().lower()
+        if m not in FAN_MODES:
+            return 400, {"error": "mode must be auto, manual or default"}
+        rt["mode"] = m; changed["mode"] = m
+    if "curve" in body and body["curve"] is not None:
+        try:
+            pts = _fan_curve_points(body["curve"])
+        except Exception as e:
+            return 400, {"error": f"bad curve: {e}"}
+        rt["curve"] = pts; changed["curve"] = pts
+    for key, lo, hi in (("min", 0, 100), ("crit", 50, 100)):
+        if key in body and body[key] is not None:
+            try:
+                v = float(body[key])
+            except Exception:
+                return 400, {"error": f"{key} must be a number"}
+            if not (lo <= v <= hi):
+                return 400, {"error": f"{key} must be {lo}..{hi}"}
+            rt[key] = int(round(v)); changed[key] = rt[key]
+    if "manual" in body and isinstance(body["manual"], list):
+        try:
+            rt["manual"] = [max(0, min(100, int(x))) for x in body["manual"]]
+            changed["manual"] = rt["manual"]
+        except Exception:
+            return 400, {"error": "manual must be a list of fan percentages"}
+    if not changed:
+        return 400, {"error": "nothing to change (mode, curve, min, crit)"}
+    try:
+        os.makedirs(os.path.dirname(FAN_RUNTIME_FILE), exist_ok=True)
+        tmp = FAN_RUNTIME_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(rt, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, FAN_RUNTIME_FILE)
+    except Exception as e:
+        return 500, {"error": f"could not save fan settings: {e}"}
+    mode, curve, fan_min, crit = fan_settings()
+    return 200, {"ok": True, "saved": changed, "fan_mode": mode, "fan_curve": curve, "fan_min": fan_min,
+                 "fan_crit_temp": crit, "miner_restarted": False,
+                 "note": "pearl-fan applies changes within a few seconds"}
+
 class H(BaseHTTPRequestHandler):
     def _authed(self):
         c, _ = conf()
@@ -499,12 +658,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
             return self._json(code, {"error": msg})
-        if path in ("/api/display", "/api/update"):
+        if path in ("/api/display", "/api/update", "/api/fan"):
             try:
                 n = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(n, 65536)).decode() if n else ""
@@ -515,6 +674,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "invalid JSON"})
             if path == "/api/display":
                 code, res = set_display_mode(body.get("mode"))
+            elif path == "/api/fan":
+                code, res = set_fan(body)
             else:
                 code, res = start_update(body.get("tag"))
             return self._json(code, res)

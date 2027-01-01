@@ -1,0 +1,17 @@
+[Unit]
+Description=PearlOS smart fan control
+After=pearl-boot.service
+Wants=pearl-boot.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/pearl-fan.py
+# if the service stops or crashes, make sure fans are at 100% (fail-safe)
+ExecStopPost=/usr/bin/python3 /usr/local/sbin/pearl-fan.py --failsafe
+Restart=always
+RestartSec=5
+Nice=19
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

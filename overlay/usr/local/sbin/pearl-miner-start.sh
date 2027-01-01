@@ -66,7 +66,11 @@ if [ "${N:-0}" -gt 0 ] 2>/dev/null; then
   [ $useid = 1 ] && ARGS+=(--gpu-id "$ids")
   [ -n "$CO" ] && ARGS+=(--gpu-coffset "$CO")
   [ -n "$MO" ] && ARGS+=(--gpu-moffset "$MO")
-  [ -n "$FAN" ] && ARGS+=(--gpu-fan "$FAN")
+  # The pearl-fan service owns the fans in every FAN_MODE (manual applies FAN= itself),
+  # so SRBMiner is never given --gpu-fan and cannot fight it.
+  if [ -n "$FAN" ]; then
+    log "FAN=$FAN is applied by pearl-fan in FAN_MODE=manual"
+  fi
 fi
 
 # shellcheck disable=SC2206

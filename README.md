@@ -161,7 +161,7 @@ Runs on the status page port (8080), LAN only through the firewall.
   Header: Authorization: Bearer <CONTROL_TOKEN>
   Body: {"gpus":[{"index":0,"power_limit":160,"core_offset":150,"mem_offset":0,"lock_core_clock":1560,"lock_mem_clock":5001,"fan":70}], "fan_curve":[[50,40],[70,70]]}
   Only the fields given are changed. Values are saved to pearl.conf (PROFILE becomes manual) and the miner is restarted.
-  fan_curve is saved to pearl.conf as FAN_CURVE but is not applied yet.
+  fan_curve and fan are no longer written to pearl.conf: they go to /var/lib/pearlos/fan-control.json and pearl-fan applies them (miner not restarted).
 - POST /api/miner/restart : restarts the miner. Same token header.
 Example: curl -H "Authorization: Bearer TOKEN" http://RIG_IP:8080/api/stats
 
@@ -197,3 +197,25 @@ Extra control endpoints (Authorization: Bearer <CONTROL_TOKEN>):
 - POST /api/display  body {"mode":"neon"} or {"mode":"matrix"}
 - POST /api/update   body {} or {"tag":"v2026.12.31-matrix"}
 - GET /api/stats now also returns display_mode and pearlos_version.
+
+## Smart fan control (v2026.12.31-fan)
+pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and sets the fan speed.
+- FAN_MODE=auto (default): the fan curve drives the fans. Linear interpolation between points, about 3 C hysteresis so the
+  speed does not hunt, ramp limiting (up immediately, down at most 5 % per cycle), floor FAN_MIN (40 %), and 100 % at or above
+  FAN_CRIT_TEMP (80 C core) or FAN_CRIT_MEM_TEMP (100 C memory, when the driver reports memory temperature).
+- FAN_MODE=manual: fixed speed from FAN= (a comma list sets each GPU).
+- FAN_MODE=default: fans go back to the NVIDIA driver's own control.
+- Default curve FAN_CURVE="40:40,55:55,65:75,72:90,78:100" (temp:fan%). Optional per-GPU FAN_CURVE_GPU0=...
+- How speeds are set: NVML nvmlDeviceSetFanSpeed_v2 through libnvidia-ml.so.1 (driver 520 or newer). This needs no X server.
+  If NVML cannot set a speed, nvidia-settings is tried, which only works with an NVIDIA X server (PearlOS has none, so NVML is the main path).
+  Temperatures come from NVML, or from nvidia-smi if NVML cannot be loaded.
+- Fail-safe: if temperatures cannot be read, no GPU is found, or the service stops or crashes, the fans are set to 100 %.
+  The tty1 display (neon and matrix) shows FAN FAIL-SAFE, and GET /api/stats reports fan_failsafe.
+- The display shows FAN AUTO, FAN MANUAL or FAN DEFAULT.
+- Live changes from the dashboard are saved in /var/lib/pearlos/fan-control.json, which overrides pearl.conf.
+  pearl.conf is not written, so the watchdog does not restart the miner. The miner no longer gets --gpu-fan; pearl-fan owns the fans.
+- POST /api/fan  header Authorization: Bearer <CONTROL_TOKEN>
+  body {"mode":"auto"|"manual"|"default", "curve":"40:40,55:55,..." or [[40,40],[55,55],...], "min":40, "crit":80, "mem_crit":100, "manual":[60,60]}
+  Any subset is allowed.
+- GET /api/stats also returns fan_mode, fan_curve, fan_min, fan_crit_temp, fan_failsafe, fan_failsafe_reason, fan_service,
+  and per GPU fan_target and fan (actual).

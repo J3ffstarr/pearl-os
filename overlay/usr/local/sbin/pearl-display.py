@@ -330,6 +330,11 @@ def render(ping_cache, frame):
         badge_col = T["bad"] if pulse else T["warn"]
         bx.row(f"  {tc(badge_col)}{B}[ ✖ POOL: DISCONNECTED ]{R} {tc(T['dim'])}(miner not responding){R}   {tc(T['text'])}{pool}{R}")
 
+    fi = fan_info()
+    fan_txt = f"  {tc(T['accent'])}{B}{fan_label(fi)}{R}"
+    if fi["failsafe"]:
+        fan_txt += f"   {tc(T['bad']) if frame % 2 == 0 else tc(T['warn'])}{B}!!! FAN FAIL-SAFE: FANS 100% !!! {fi['reason']}{R}"
+    bx.row(fan_txt)
     bx.sep("GPUs")
     hdr = (f" {pad('GPU', 4)}{pad('Model', 22)}{pad('Hashrate', 13, True)} {pad('Temp', 6, True)} {pad('', 8)} {pad('Mem/Hot', 7, True)}"
            f"{pad('Fan', 6, True)}{pad('Power', 8, True)}{pad('Core', 7, True)}{pad('MemClk', 7, True)}{pad('Load', 6, True)}")
@@ -356,6 +361,34 @@ def render(ping_cache, frame):
     bx.bottom()
     bg = tc(T["bg"], bg=True)
     return bg + "\033[H" + "\n".join(l + bg + "\033[K" for l in bx.lines) + "\n\033[J" + R
+
+def fan_info():
+    """Fan mode + fail-safe flag from pearl-fan status (cheap file reads)."""
+    info = {"mode": None, "failsafe": False, "reason": ""}
+    try:
+        with open("/run/pearl/fan-status.json") as f:
+            st = json.load(f)
+        info["mode"] = st.get("mode")
+        if st.get("failsafe"):
+            info["failsafe"] = True
+            info["reason"] = st.get("reason") or ""
+        if time.time() - float(st.get("time", 0)) > 30:
+            info["failsafe"] = True
+            info["reason"] = info["reason"] or "pearl-fan not reporting"
+    except Exception:
+        info["failsafe"] = True
+        info["reason"] = "pearl-fan not reporting"
+    if not info["mode"]:
+        try:
+            with open("/var/lib/pearlos/fan-control.json") as f:
+                info["mode"] = (json.load(f) or {}).get("mode")
+        except Exception:
+            pass
+    info["mode"] = (info["mode"] or conf_cached().get("FAN_MODE") or "auto").lower()
+    return info
+
+def fan_label(info):
+    return {"auto": "FAN AUTO", "manual": "FAN MANUAL", "default": "FAN DEFAULT"}.get(info["mode"], "FAN AUTO")
 
 # ======================= display mode: neon | matrix =======================
 # The mode comes from /var/lib/pearlos/display-mode (written by POST /api/display),
@@ -416,6 +449,7 @@ def collect_stats():
     return {"name": c.get("WORKER_NAME") or socket.gethostname(), "total": total,
             "connected": bool(connected and total > 0), "miner": m is not None, "temps": temps,
             "wallet_alert": os.path.exists("/var/lib/pearlos/wallet-alert"), "password": ipw,
+            "fan": fan_info(),
             "pool": c.get("POOL", "")}
 
 MX_CHARS = "ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱﾎﾃﾏｹﾒｴｶｷﾑﾕﾗｾﾈｽﾀﾇﾍ0123456789Z*=+-<>|"
@@ -599,6 +633,12 @@ def matrix_box(stats, cols, rows, frame):
             lines.append(cur)
     else:
         lines.append([("no NVIDIA GPUs detected", DIM)])
+    fi = stats.get("fan") or {}
+    if fi:
+        fl = [(fan_label(fi), G)]
+        if fi.get("failsafe"):
+            fl.append(("  FAIL-SAFE 100%", "\033[1;38;2;255;56;96m"))
+        lines.append(fl)
     if stats.get("wallet_alert"):
         lines.append([("!!! WALLET CHANGED - CHECK pearl.conf !!!", "\033[1;38;2;255;56;96m")])
     if stats.get("password"):
