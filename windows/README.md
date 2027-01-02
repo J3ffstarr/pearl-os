@@ -45,3 +45,10 @@ The equivalent API listens on `127.0.0.1:8080`: `GET /api/ai-handoff/status`, `P
 SRBMiner receives one algorithm and a single comma-separated list of failover pools. When pearl-ai is run by the owner of StrataGlimmerServe, the agent stops mining and the CLI starts that task as its owner. Direct API requests fall back to launching the unchanged Strata launcher in the owner's signed-in session, then wait for the existing periodic task if necessary. If D:/hermes/gpu-switch.disabled causes the Hermes watchdog to restart Strata during explicit mining mode, PearlOS stops that restarted Strata process to keep mining.
 
 v2027.01.01-win5 also resets the Windows GPU core and memory clock offsets applied by SRBMiner when stopping mining for AI.
+
+
+## v2027.01.01-win9: Force Mining and tray
+
+Use **Force Mining** on the 3dbrick dashboard card, its detail page, or the tray menu to keep the rig in mining mode. The setting persists across restarts. While it is enabled, `ai` requests return HTTP 409 and are logged. `/api/stats`, `/healthz`, and the authenticated `/api/ai-handoff/status` report `force_mining`. Disabling Force Mining restores automatic AI-first GPU sharing.
+
+The tray starts at Windows logon through the HKLM Run value `PearlOSTray`, replacing the old scheduled task. It shows mining notifications and a coloured status icon. The tray menu can enable an optional always-on-top hashrate widget. Saved GPU tuning is written to both the runtime state and `pearl.conf`.

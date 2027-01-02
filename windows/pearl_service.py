@@ -53,6 +53,7 @@ ALLOWED_COMMANDS = {
     ("POST", "/api/sheet"): 30,
     ("POST", "/api/miner/version"): 180,
     ("POST", "/api/gpu-sharing"): 20,
+    ("POST", "/api/force-mining"): 120,
     ("POST", "/api/os/switch"): 30,
     ("POST", "/api/safety/ack"): 15,
     ("POST", "/api/safety/revert"): 30,
@@ -92,6 +93,7 @@ class PearlWindowsAgent:
         self.rt.setdefault("display_mode", "neon")
         self.rt.setdefault("gpu_sharing", {"auto_pause": True, "manual_pause": False})
         self.rt.setdefault("oc", {})
+        self.rt.setdefault("force_mining", False)
         self.rt.setdefault("fan", {"mode": "default"})
         self.rt.setdefault("sheet", {})
         self.ai_status = {"active": False, "processes": [], "summary": []}
@@ -120,6 +122,13 @@ class PearlWindowsAgent:
     def _apply_gpu_sharing_policy(self):
         with self.policy_lock:
             if getattr(self, "handoff_transition", False):
+                return
+            if self.rt.get("force_mining"):
+                if self.rt.get("handoff_mode") != "mine":
+                    self.handoff.set_mode("mine")
+                if self.miner.paused:
+                    self.ai_last_seen = 0.0
+                    self.miner.set_paused(False)
                 return
             if self.rt.get("handoff_mode") == "ai":
                 self.ai_status = detect_ai_gpu_usage(self.conf(), miner_running=self.miner.is_running())
@@ -228,6 +237,7 @@ class PearlWindowsAgent:
 
         gs["active_ai_processes"] = self.ai_status.get("summary") or []
         gs["handoff_mode"] = self.rt.get("handoff_mode") or "auto"
+        gs["force_mining"] = bool(self.rt.get("force_mining", False))
         for k in ("total_vram_mb", "miner_vram_mb", "non_miner_vram_mb", "threshold_mb"):
             if k in self.ai_status:
                 gs[k] = self.ai_status[k]
@@ -264,6 +274,8 @@ class PearlWindowsAgent:
             "fan_crit_temp": fan.get("crit"),
             "pearlos_version": VERSION,
             "signed_updates": True,
+            "force_mining": bool(self.rt.get("force_mining", False)),
+            "handoff_mode": self.rt.get("handoff_mode") or "auto",
             "mining_paused": self.miner.paused,
             "pause_reason": self.miner.pause_reason if self.miner.paused else None,
             "gpu_sharing": gs,
@@ -277,6 +289,12 @@ class PearlWindowsAgent:
         body = body if isinstance(body, dict) else {}
         if (method, path) not in ALLOWED_COMMANDS:
             return 400, {"error": f"command not allowed: {method} {path}"}
+
+        if path == "/api/force-mining":
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return 400, {"ok": False, "error": "enabled must be true or false"}
+            return self.handoff.set_force(enabled)
 
         if path == "/api/miner/start":
             self.miner.reset_backoff()
@@ -308,6 +326,11 @@ class PearlWindowsAgent:
                 oc.update(changes)
                 self.rt["oc"] = oc
             self.save_runtime()
+            try:
+                from pearl_common import persist_oc_config
+                persist_oc_config(oc)
+            except Exception as e:
+                log_event("config-err", f"could not save OC to pearl.conf: {e}")
             with self.policy_lock:
                 # Never apply mining overclocks while the GPU belongs to AI.
                 if self.rt.get("handoff_mode") == "ai" or self.miner.paused:
@@ -372,6 +395,10 @@ class PearlWindowsAgent:
             return 200, {"ok": True, "version": ver, "message": f"miner version set to {ver}"}
 
         if path == "/api/gpu-sharing":
+            if self.rt.get("force_mining") and body.get("manual_pause"):
+                log_event("gpu-share", "refused mining pause: Force Mining is enabled")
+                return 409, {"ok": False, "force_mining": True,
+                             "error": "Force Mining is enabled; turn it off before pausing mining"}
             with self.lock:
                 gs = self.rt.setdefault("gpu_sharing", {"auto_pause": True, "manual_pause": False})
                 if "auto_pause" in body and body["auto_pause"] is not None:
@@ -630,7 +657,8 @@ def make_handler(agent):
             if p in ("/api/stats", "/api"):
                 return self._send(200, stats)
             if p == "/healthz":
-                return self._send(200, {"ok": True, "os": "pearlos-windows", "version": VERSION})
+                return self._send(200, {"ok": True, "os": "pearlos-windows", "version": VERSION,
+                                        "force_mining": bool(agent.rt.get("force_mining", False))})
             body = render_local_neon_html(stats).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -648,6 +676,10 @@ def make_handler(agent):
                 body = json.loads(raw.decode("utf-8", "replace") or "{}")
             except Exception:
                 return self._send(400, {"error": "invalid JSON"})
+            if p == "/api/force-mining":
+                denied = pearl_handoff.authorize(self)
+                if denied:
+                    return self._send(*denied)
             code, res = agent.handle_command("POST", p, body)
             return self._send(code, res)
 
@@ -679,6 +711,15 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(agent))
     srv.daemon_threads = True
 
+    # Migrate previously saved tuning into pearl.conf.
+    if agent.rt.get("oc"):
+        try:
+            from pearl_common import persist_oc_config
+            from pearl_gpu import normalize_oc
+            persist_oc_config(normalize_oc(agent.rt.get("oc")))
+        except Exception as e:
+            log_event("config-err", f"could not migrate OC to pearl.conf: {e}")
+
     for label, init in (
         ("CLI wrapper", pearl_handoff.ensure_cli),
         ("AI handoff token", lambda: pearl_handoff.ensure_token(c)),
@@ -709,6 +750,9 @@ def main():
     threading.Thread(target=migrate_handoff, daemon=True).start()
     threading.Thread(target=agent.supervisor_loop, daemon=True).start()
     threading.Thread(target=agent.reporter_loop, daemon=True).start()
+    if os.name == "nt" and not args.no_miner:
+        import pearl_tray
+        threading.Thread(target=pearl_tray.run_loop, args=(agent.stop_event,), daemon=True).start()
     log_event("service", f"PearlOS Windows {VERSION} listening on 127.0.0.1:{port}")
     try:
         srv.serve_forever()

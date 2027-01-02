@@ -23,6 +23,7 @@ Stop-ScheduledTask -TaskName "PearlOSWindowsAgent"
 Stop-ScheduledTask -TaskName "PearlOSTray"
 Unregister-ScheduledTask -TaskName "PearlOSWindowsAgent" -Confirm:$false
 Unregister-ScheduledTask -TaskName "PearlOSTray" -Confirm:$false
+Remove-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PearlOSTray' -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName "PearlOSStrataFallback" -Confirm:$false
 
 Get-Process -Name "SRBMiner-MULTI" | Stop-Process -Force

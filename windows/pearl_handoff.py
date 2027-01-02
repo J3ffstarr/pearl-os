@@ -320,6 +320,8 @@ class Handoff:
     def __init__(self, agent):
         self.a = agent
         self.lock = threading.Lock()
+        self.force_control = threading.Lock()
+        self.force_interrupt = threading.Event()
 
     def mode(self):
         return self.a.rt.get("handoff_mode") or "auto"
@@ -340,6 +342,7 @@ class Handoff:
         return {
             "ok": True,
             "mode": self.mode(),
+            "force_mining": self.forced(),
             "mining_flag": self.mode() == "mine",
             "client_launch_needed": bool(getattr(self, "client_launch_needed", False) and self.mode() == "ai" and not serving),
             "model_loaded": bool(serving or ai.get("active")),
@@ -350,6 +353,80 @@ class Handoff:
             "total_vram_mb": ai.get("total_vram_mb"),
             "non_miner_vram_mb": ai.get("non_miner_vram_mb"),
         }
+
+    def forced(self):
+        return bool(self.a.rt.get("force_mining", False))
+
+    def refuse_ai(self, source="ai"):
+        log_event("handoff", f"refused {source} request: Force Mining is enabled")
+        st = self.status()
+        st.update({"ok": False, "prepared": False, "client_launch_needed": False,
+                   "force_mining": True,
+                   "error": "Force Mining is enabled; turn it off before switching to AI"})
+        return 409, st
+
+    def set_force(self, enabled):
+        a = self.a
+        if not isinstance(enabled, bool):
+            return 400, {"ok": False, "error": "enabled must be true or false"}
+        with self.force_control:
+            # A pending AI handoff can wait several minutes for Strata.
+            # Ask it to stop waiting so Force Mining can take over.
+            if enabled:
+                self.force_interrupt.set()
+            try:
+                acquired = self.lock.acquire(timeout=60 if enabled else 10)
+            finally:
+                self.force_interrupt.clear()
+            if not acquired:
+                return 409, {"ok": False, "error": "another AI handoff is in progress",
+                             "force_mining": self.forced()}
+            try:
+                previous = self.forced()
+                if enabled:
+                    if previous and self.mode() == "mine":
+                        gs = a.rt.get("gpu_sharing") or {}
+                        if not gs.get("manual_pause") and not a.miner.paused and a.miner.desired_running:
+                            st = self.status()
+                            st.update({"ok": True, "message": "Force Mining is on"})
+                            return 200, st
+                    with a.lock:
+                        a.rt["force_mining"] = True
+                    a.save_runtime()
+                    self.client_launch_needed = False
+                    try:
+                        code, st = self.to_mine()
+                    except Exception as e:
+                        code, st = 500, {"ok": False, "error": str(e)}
+                    if code != 200 and self.mode() != "mine":
+                        with a.lock:
+                            a.rt["force_mining"] = previous
+                        a.save_runtime()
+                    log_event("handoff", f"Force Mining enable -> {code}")
+                    st["force_mining"] = self.forced()
+                    if code == 200:
+                        st["message"] = "Force Mining is on; AI requests will be refused"
+                    return code, st
+
+                if not previous:
+                    st = self.status()
+                    st.update({"ok": True, "message": "Force Mining is off"})
+                    return 200, st
+                with a.policy_lock:
+                    with a.lock:
+                        a.rt["force_mining"] = False
+                    self.set_mode("auto")
+                    a.ai_last_seen = 0.0
+                self.restore_task(start=False)
+                a._apply_gpu_sharing_policy()
+                if a.run_miner and a.miner.desired_running and not a.miner.paused and not a.miner.ai_hold_check() and not a.miner.is_running():
+                    a.miner.start()
+                log_event("handoff", "Force Mining disabled; normal AI-first behaviour restored")
+                st = self.status()
+                st.update({"ok": True, "message": "Force Mining is off; AI has priority again"})
+                return 200, st
+            finally:
+                self.lock.release()
 
     def restore_task(self, start=False):
         """Enable a task left disabled by older releases; optionally start it."""
@@ -391,6 +468,8 @@ class Handoff:
         if os.name != "nt":
             return
         with self.lock:
+            if self.forced() and self.mode() != "mine":
+                self.set_mode("mine")
             mode = self.mode()
             try:
                 write_mining_flag(mode == "mine")
@@ -469,7 +548,7 @@ class Handoff:
                 from pearl_gpu import detect_ai_gpu_usage
                 ai = detect_ai_gpu_usage(a.conf(), miner_running=a.miner.is_running())
                 a.ai_status = ai
-                if ai["active"]:
+                if ai["active"] and not self.forced():
                     a.ai_last_seen = time.time()
                     names = ", ".join(ai["summary"][:3]) or "local AI"
                     a.miner.set_paused(True, f"AI model loaded: {names}")
@@ -495,6 +574,9 @@ class Handoff:
     def prepare_ai(self):
         a = self.a
         with a.policy_lock:
+            if self.forced():
+                log_event("handoff", "refused ai transition: Force Mining is enabled")
+                raise RuntimeError("Force Mining is enabled; turn it off before switching to AI")
             self.set_mode("ai")
             with a.miner.lock:
                 a.miner.set_paused(True, AI_REASON)
@@ -557,6 +639,11 @@ class Handoff:
         checked_at = began
         last_recovery = began
         while True:
+            if self.force_interrupt.is_set():
+                log_event("handoff", "ai wait interrupted by Force Mining")
+                st = self.status()
+                st.update({"ok": False, "error": "AI handoff interrupted by Force Mining"})
+                return 409, st
             if health(a.conf()):
                 with a.policy_lock:
                     a._apply_gpu_sharing_policy()
@@ -604,7 +691,7 @@ class Handoff:
         if os.name != "nt" or self.mode() != "mine" or self.lock.locked():
             return
         override = a.conf().get("HERMES_GPU_SWITCH_DISABLED_FILE") or "D:/hermes/gpu-switch.disabled"
-        if not os.path.exists(override):
+        if not self.forced() and not os.path.exists(override):
             return
         # Do the relatively slow process scan first, without holding the handoff
         # lock, so a user's ai request is not rejected as a conflicting handoff.
@@ -619,7 +706,10 @@ class Handoff:
                     return
                 procs = list_strata(port)
                 if procs:
-                    log_event("handoff", "Hermes watchdog restarted Strata while gpu-switch.disabled ignores mining mode; stopping Strata to keep mining")
+                    if self.forced():
+                        log_event("handoff", "Strata started while Force Mining is enabled; stopping Strata to keep mining")
+                    else:
+                        log_event("handoff", "Hermes watchdog restarted Strata while gpu-switch.disabled ignores mining mode; stopping Strata to keep mining")
                     pids = {int(p["pid"]) for p in procs}
                     for p in procs:
                         if int(p.get("ppid") or 0) not in pids:
@@ -630,10 +720,14 @@ class Handoff:
     def request(self, action, client_launch=False):
         if action == "status":
             return 200, self.status()
+        if action == "ai" and (self.forced() or self.force_interrupt.is_set()):
+            return self.refuse_ai()
         # A brief background check must not cause a user's handoff to fail.
         if not self.lock.acquire(timeout=3):
             return 409, {"ok": False, "error": "another AI handoff is in progress"}
         try:
+            if action == "ai" and (self.forced() or self.force_interrupt.is_set()):
+                return self.refuse_ai()
             if os.name != "nt":
                 return 400, {"ok": False, "error": "AI handoff requires Windows"}
             if action == "mine":

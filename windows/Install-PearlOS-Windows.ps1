@@ -74,14 +74,12 @@ $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccou
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "PearlOS for Windows mining & dashboard agent" | Out-Null
 
-# Register Tray Helper at logon for current interactive users
-$trayTask = "PearlOSTray"
-Unregister-ScheduledTask -TaskName $trayTask -Confirm:$false -ErrorAction SilentlyContinue
-$trayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$appDir\pearl-tray.ps1`""
-$trayTrigger = New-ScheduledTaskTrigger -AtLogOn
-$trayPrincipal = New-ScheduledTaskPrincipal -GroupId "BUILTIN\Users" -RunLevel Limited
-$traySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0)
-Register-ScheduledTask -TaskName $trayTask -Action $trayAction -Trigger $trayTrigger -Principal $trayPrincipal -Settings $traySettings -Description "PearlOS for Windows tray icon" | Out-Null
+# Start the tray through Windows Explorer at logon for every interactive user.
+$runKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+$trayCommand = 'powershell.exe -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $appDir + '\pearl-tray.ps1"'
+Set-ItemProperty -Path $runKey -Name 'PearlOSTray' -Value $trayCommand
+Unregister-ScheduledTask -TaskName 'PearlOSTray' -Confirm:$false -ErrorAction SilentlyContinue
 
 # Desktop shortcut for Neon Console
 try {

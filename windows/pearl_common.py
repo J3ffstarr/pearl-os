@@ -6,7 +6,7 @@ import os
 import socket
 import time
 
-VERSION = "v2027.01.01-win8"
+VERSION = "v2027.01.01-win9"
 DEFAULT_DASHBOARD_HOME = "https://pearl-rigs-jeff.netlify.app/dashboard.json"
 
 # Exact same Ed25519 public key pinned in PearlOS Linux (/etc/pearl/update-signing.pub)
@@ -105,6 +105,60 @@ def migrate_gpu_sharing_config(path=None):
         f.truncate()
     return True
 
+
+def persist_oc_config(oc):
+    """Save tuning in pearl.conf, preserving other settings and the file's permissions."""
+    p = conf_path()
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return
+    names = {
+        "power_limit": "POWER_LIMIT",
+        "lock_core_clock": "LOCK_CORE_CLOCK",
+        "lock_mem_clock": "LOCK_MEM_CLOCK",
+        "core_offset": "CORE_OFFSET",
+        "mem_offset": "MEM_OFFSET",
+    }
+    values = {}
+    for key, name in names.items():
+        if key in oc and oc[key] is not None:
+            values[name] = str(oc[key])
+    if oc.get("profile") is not None:
+        values["PROFILE"] = str(oc["profile"])
+    if not values:
+        return
+    for value in values.values():
+        if any(ch in value for ch in "\r\n"):
+            raise ValueError("invalid OC value")
+    bom = bytes([0xEF, 0xBB, 0xBF])
+    prefix = bom if raw.startswith(bom) else b""
+    text = raw[len(prefix):].decode("utf-8", errors="surrogateescape")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    out = []
+    seen = set()
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        key = body.split("=", 1)[0].strip() if "=" in body and not body.lstrip().startswith("#") else ""
+        if key in values:
+            seen.add(key)
+            ending = line[len(body):] or newline
+            out.append(f"{key}={values[key]}{ending}")
+        else:
+            out.append(line)
+    result = "".join(out)
+    for key, value in values.items():
+        if key not in seen:
+            if result and not result.endswith(("\n", "\r")):
+                result += newline
+            result += f"{key}={value}{newline}"
+    new = prefix + result.encode("utf-8", errors="surrogateescape")
+    if new != raw:
+        with open(p, "r+b") as f:
+            f.seek(0)
+            f.write(new)
+            f.truncate()
 
 def load_json(path, default=None):
     try:

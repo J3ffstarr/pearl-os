@@ -192,15 +192,38 @@ def cleanup_windows_miners():
     root = os.path.normcase(os.path.abspath(os.path.join(data_dir(), "srbminer"))) + os.sep
     script = r"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $root = [IO.Path]::GetFullPath($env:PEARL_MINER_CLEANUP_ROOT).TrimEnd('\') + '\'
-foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='SRBMiner-MULTI.exe'")) {
-    $path = [string]$p.ExecutablePath
-    if (-not $path) { throw "Cannot verify executable path for SRBMiner pid $($p.ProcessId)" }
-    if ([IO.Path]::GetFullPath($path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
-        Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
-        Write-Output ("cleaned " + $p.ProcessId)
+for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    $remaining = @(Get-CimInstance Win32_Process -Filter "Name='SRBMiner-MULTI.exe'")
+    $found = $false
+    foreach ($p in $remaining) {
+        $proc = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+        if (-not $proc -or $proc.ProcessName -ne 'SRBMiner-MULTI') { continue }
+        $path = [string]$p.ExecutablePath
+        if (-not $path) {
+            try { $path = [string]$proc.Path } catch {}
+        }
+        if (-not $path) {
+            if (-not (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue)) { continue }
+            if ($attempt -lt 2) { $found = $true; continue }
+            throw "Cannot verify executable path for SRBMiner pid $($p.ProcessId)"
+        }
+        if ([IO.Path]::GetFullPath($path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+            $found = $true
+            try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop } catch {
+                if (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue) {
+                    if ($attempt -eq 2) { throw }
+                }
+            }
+            Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+            if (-not (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue)) {
+                Write-Output ("cleaned " + $p.ProcessId)
+            }
+        }
     }
+    if (-not $found) { break }
+    Start-Sleep -Milliseconds 200
 }
 """
     env = dict(os.environ)

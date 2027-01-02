@@ -43,6 +43,10 @@ try {
     }
     $result = Invoke-RestMethod @params
 
+    if ($Action -eq "ai" -and $result.force_mining) {
+        throw "Force Mining is enabled; Strata was not started"
+    }
+
     if ($clientLaunch -and $result.prepared) {
         $readParams = @{
             Uri = "$base/status"
