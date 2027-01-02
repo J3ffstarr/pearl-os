@@ -108,6 +108,7 @@ class PearlWindowsAgent:
         self.miner.ai_hold_check = lambda: self.rt.get("handoff_mode") == "ai" or self.handoff_transition
         self.handoff = pearl_handoff.Handoff(self)
         self.safety = None
+        self.fan = None
         self._sync_context = threading.local()
 
     def enable_safety(self):
@@ -299,6 +300,7 @@ class PearlWindowsAgent:
             "active_sheet": sheet if sheet else None,
             "lan_ip": lan_ip(),
             "events": recent_events(),
+            **(self.fan.status() if getattr(self, "fan", None) is not None else {}),
         }
 
     def handle_command(self, method, path, body):
@@ -366,6 +368,25 @@ class PearlWindowsAgent:
         if path == "/api/oc":
             from pearl_gpu import normalize_oc, reset_windows_clock_offsets, _effective_oc
             changes = normalize_oc(body)
+            fan_controller = getattr(self, "fan", None)
+            if fan_controller is not None and not getattr(self._sync_context, "active", False):
+                gpus_body = body.get("gpus")
+                if isinstance(gpus_body, list):
+                    fan_values = [g.get("fan") for g in gpus_body if isinstance(g, dict) and g.get("fan") is not None]
+                else:
+                    fan_values = [body["fan"]] if body.get("fan") is not None else []
+                fan_changes = {}
+                if fan_values:
+                    fan_changes.update(mode="manual", manual=fan_values)
+                if body.get("fan_curve") is not None:
+                    fan_changes["curve"] = body["fan_curve"]
+                if fan_changes:
+                    try:
+                        from pearl_fan import normalize as normalize_fan
+                        normalize_fan(fan_changes)
+                    except (ValueError, TypeError) as e:
+                        return 400, {"ok": False, "error": str(e)}
+                    fan_controller.configure(fan_changes)
             with self.lock:
                 oc = normalize_oc(self.rt.get("oc") or {})
                 oc.update(changes)
@@ -402,6 +423,12 @@ class PearlWindowsAgent:
                 self.rt["display_mode"] = mode
             self.save_runtime()
             return 200, {"ok": True, "display_mode": mode, "message": f"display set to {mode.upper()}"}
+
+        if path == "/api/fan" and getattr(self, "fan", None) is not None:
+            try:
+                return self.fan.configure(body)
+            except (ValueError, TypeError) as e:
+                return 400, {"ok": False, "error": str(e)}
 
         if path == "/api/fan":
             with self.lock:
@@ -800,6 +827,13 @@ def main():
 
     if agent.safety is not None:
         threading.Thread(target=agent.safety.run, name="pearl-safety", daemon=True).start()
+        try:
+            from pearl_fan import FanController
+            agent.fan = FanController(agent)
+            agent.miner.fan = agent.fan
+            threading.Thread(target=agent.fan.run, name="pearl-fan", daemon=True).start()
+        except Exception as e:
+            log_event("fan-err", f"could not start Windows fan control: {e}")
     threading.Thread(target=migrate_handoff, daemon=True).start()
     threading.Thread(target=agent.supervisor_loop, daemon=True).start()
     threading.Thread(target=agent.reporter_loop, daemon=True).start()
@@ -813,7 +847,11 @@ def main():
         pass
     finally:
         agent.stop_event.set()
-        agent.miner.stop(reset_gpu_clocks=True)
+        try:
+            if agent.fan is not None:
+                agent.fan.close()
+        finally:
+            agent.miner.stop(reset_gpu_clocks=True)
 
 
 if __name__ == "__main__":

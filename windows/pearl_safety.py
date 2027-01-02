@@ -316,7 +316,7 @@ class SafetyWatchdog:
             try:
                 current = detect_fan_software()
                 if current != self.fan_software:
-                    log_event("safety", "fan control left unchanged; detected: " + (", ".join(current) or "no fan-control software"))
+                    log_event("safety", "checking for other fan-control software; detected: " + (", ".join(current) or "no fan-control software"))
                 self.fan_software = current
             except Exception:
                 pass
@@ -539,7 +539,7 @@ class SafetyWatchdog:
                 "sensor_error": self.error or None,
                 "memory_temperature_available": any(g["memory"] is not None for g in self.readings),
                 "readings": copy.deepcopy(self.readings),
-                "fan_control": "unchanged (GPU automatic curve / vendor software)",
+                "fan_control": ("PearlOS smart fan control (NVAPI)" if getattr(self.a, "fan", None) and self.a.fan.controlled else "GPU automatic curve / vendor software"),
                 "fan_software": list(self.fan_software),
                 "warnings": list(self.low_fan),
                 "last_event": copy.deepcopy(s["last_event"]),

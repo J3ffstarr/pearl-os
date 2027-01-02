@@ -413,6 +413,12 @@ class MinerManager:
             try:
                 cleanup_windows_miners()
             finally:
+                fan = getattr(self, "fan", None)
+                if fan is not None:
+                    try:
+                        fan.release("AI handoff" if self.paused else "mining stopped")
+                    except Exception as e:
+                        log_event("fan-err", f"could not restore stock fan control: {e}")
                 if reset_gpu_clocks:
                     reset_clocks(len(query_gpus()) or 1)
             log_event("miner", "stopped SRBMiner")

@@ -43,3 +43,10 @@ DASHBOARD_TOKEN=CHANGE_ME_DASHBOARD_TOKEN
 DASHBOARD_HOME=https://pearl-rigs-jeff.netlify.app/dashboard.json
 REPORT_SECONDS=10
 WEB_PORT=8080
+
+# ---- Windows mining fan control (the dashboard can override these) ----
+FAN_MODE=auto
+FAN_CURVE=40:50,55:65,65:80,70:90,75:100
+FAN_MIN=60
+FAN_CRIT_TEMP=75
+FAN=80

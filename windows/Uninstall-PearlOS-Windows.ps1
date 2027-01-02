@@ -40,6 +40,13 @@ try {
     }
 } catch {}
 
+# Restore driver fan control if PearlOS still controls the fans
+$fanScript = Join-Path $env:ProgramData "PearlOS/app/pearl_fan.py"
+if ((Test-Path $fanScript) -and (Test-Path "C:/Python311/python.exe")) {
+    Start-Sleep -Seconds 1
+    & "C:/Python311/python.exe" $fanScript --restore
+}
+
 # Reset GPU clocks back to stock
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     & nvidia-smi -rgc | Out-Null

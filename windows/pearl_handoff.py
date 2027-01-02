@@ -584,6 +584,12 @@ class Handoff:
                 if a.miner.is_running():
                     a.miner.stop(reset_gpu_clocks=True)
                 a.miner.pause_reason = AI_REASON
+                fan = getattr(a, "fan", None)
+                if fan is not None:
+                    try:
+                        fan.release("AI handoff")
+                    except Exception as e:
+                        log_event("fan-err", f"could not restore stock fan control for AI: {e}")
         # Give the driver a moment to release the miner's memory.
         time.sleep(1)
 
