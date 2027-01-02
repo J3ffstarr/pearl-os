@@ -1,14 +1,20 @@
 """NVIDIA GPU telemetry, OC control, clock reset, and AI GPU-sharing detection for Windows."""
+import csv
+import io
+import math
 import os
+import re
 import subprocess
 
 from pearl_common import log_event
 
 DEFAULT_AI_PROCESS_NAMES = (
-    "strata", "hermes", "llama-server", "llama", "ollama",
-    "koboldcpp", "vllm", "text-generation", "comfyui",
+    "strata", "llama-server", "ollama", "koboldcpp", "vllm", "comfyui",
 )
-DEFAULT_IGNORE_PROCESS_NAMES = ("srbminer-multi", "srbminer", "dwm", "csrss", "explorer")
+DEFAULT_IGNORE_PROCESS_NAMES = (
+    "srbminer", "hermes", "dwm", "csrss", "explorer", "chrome", "msedge",
+    "firefox", "shellhost", "teamviewer", "nvidia overlay",
+)
 
 
 def _run_smi(args, timeout=10):
@@ -164,47 +170,253 @@ def reset_clocks(gpu_count=1):
         _run_smi(["-i", str(i), "-rmc"])
 
 
-def parse_compute_apps(csv_text, vram_threshold_mb=512, ai_names=DEFAULT_AI_PROCESS_NAMES, ignore_names=DEFAULT_IGNORE_PROCESS_NAMES):
-    """Pure parser for nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv,noheader,nounits."""
-    active = []
+DEFAULT_AI_MODEL_VRAM_MB = 4096
+
+
+def _base_name(path):
+    return str(path or "").strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _stem(path):
+    base = _base_name(path)
+    return base[:-4] if base.endswith(".exe") else base
+
+
+def parse_memory_mb(value):
+    """Return MiB as a float, or None when nvidia-smi reports [N/A] / unknown."""
+    try:
+        v = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v) or v < 0:
+        return None
+    return v
+
+
+def _is_miner(name):
+    return "srbminer" in _stem(name)
+
+
+def model_server_names(conf=None):
+    """Configured model servers plus the defaults. Hermes and the legacy generic
+    'llama' entry never count as model servers."""
+    conf = conf or {}
+    names = list(DEFAULT_AI_PROCESS_NAMES)
+    for raw in str(conf.get("AI_PROCESS_NAMES") or "").split(","):
+        n = raw.strip().lower()
+        if n and n not in ("llama",) and not any(x in n for x in DEFAULT_IGNORE_PROCESS_NAMES) and n not in names:
+            names.append(n)
+    return tuple(names)
+
+
+def _is_model_server(name, ai_names):
+    stem = _stem(name)
+    if not stem or any(ig in stem for ig in DEFAULT_IGNORE_PROCESS_NAMES):
+        return False
+    return any(tok and tok in stem for tok in ai_names)
+
+
+def parse_compute_apps(csv_text, ai_names=DEFAULT_AI_PROCESS_NAMES):
+    """Parse nvidia-smi compute-app CSV. Unknown per-process memory is None."""
+    out = []
     for raw in (csv_text or "").splitlines():
         line = raw.strip()
-        if not line or "no running" in line.lower():
+        if not line:
             continue
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 3:
+        if len(parts) < 3 or not parts[0].isdigit():
             continue
-        pid, proc_path, mem_str = parts[0], parts[1], parts[2]
-        base = os.path.basename(proc_path.replace("\\", "/")).lower()
-        stem = base[:-4] if base.endswith(".exe") else base
-        if any(ig in stem for ig in ignore_names):
-            continue
+        pid, mem_str = parts[0], parts[-1]
+        proc = ",".join(parts[1:-1]).strip()
+        out.append({"pid": pid, "name": _base_name(proc), "vram_mb": parse_memory_mb(mem_str)})
+    return out
+
+
+def query_os_processes():
+    """All running processes, because nvidia-smi on Windows may omit a model server."""
+    out = []
+    if os.name == "nt":
         try:
-            vram = int(round(float(mem_str)))
-        except ValueError:
-            vram = 0
-        is_named_ai = any(tok in stem for tok in ai_names)
-        if is_named_ai or vram >= vram_threshold_mb:
-            active.append({"pid": pid, "name": base or proc_path, "vram_mb": vram})
-    return {
-        "active": bool(active),
-        "processes": active,
-        "summary": [f"{p['name']} ({p['vram_mb']} MB)" for p in active],
-    }
+            r = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, errors="replace", timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if r.returncode == 0:
+                for row in csv.reader(io.StringIO(r.stdout)):
+                    if len(row) >= 2 and row[1].strip().isdigit():
+                        out.append({"pid": row[1].strip(), "name": _base_name(row[0]), "vram_mb": None})
+        except Exception:
+            pass
+    return out
 
 
-def detect_ai_gpu_usage(conf):
-    """Detect whether Hermes / Strata / local AI or another non-miner compute workload is using the GPU."""
+def query_total_vram():
+    """Total used GPU memory in MiB, or None if unavailable."""
+    rc, out, _ = _run_smi(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
+    if rc != 0:
+        return None
+    vals = [parse_memory_mb(line) for line in out.splitlines() if line.strip()]
+    if not vals or any(v is None for v in vals):
+        return None
+    return sum(vals)
+
+
+def windows_gpu_process_memory():
+    """Per-process dedicated GPU memory from Windows performance counters (MiB).
+    Used when nvidia-smi reports [N/A] for per-process memory."""
+    if os.name != "nt":
+        return None
     try:
-        thresh = int(conf.get("AI_VRAM_THRESHOLD_MB") or 512)
-    except ValueError:
-        thresh = 512
-    extra = [x.strip().lower() for x in str(conf.get("AI_PROCESS_NAMES") or "").split(",") if x.strip()]
-    ai_names = tuple(extra) if extra else DEFAULT_AI_PROCESS_NAMES
+        import ctypes
+        from ctypes import wintypes
+
+        class ValueUnion(ctypes.Union):
+            _fields_ = [("longValue", wintypes.LONG), ("doubleValue", ctypes.c_double),
+                        ("largeValue", ctypes.c_longlong), ("wideStringValue", wintypes.LPWSTR)]
+
+        class CounterValue(ctypes.Structure):
+            _fields_ = [("CStatus", wintypes.DWORD), ("value", ValueUnion)]
+
+        class CounterItem(ctypes.Structure):
+            _fields_ = [("szName", wintypes.LPWSTR), ("FmtValue", CounterValue)]
+
+        pdh = ctypes.WinDLL("pdh")
+        pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        pdh.PdhGetFormattedCounterArrayW.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        pdh.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+        for fn in (pdh.PdhOpenQueryW, pdh.PdhAddEnglishCounterW, pdh.PdhCollectQueryData,
+                   pdh.PdhGetFormattedCounterArrayW, pdh.PdhCloseQuery):
+            fn.restype = ctypes.c_uint32
+
+        query = ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)) != 0:
+            return None
+        try:
+            counter = ctypes.c_void_p()
+            path = "\\GPU Process Memory(*)\\Dedicated Usage"
+            if pdh.PdhAddEnglishCounterW(query, path, 0, ctypes.byref(counter)) != 0:
+                return None
+            if pdh.PdhCollectQueryData(query) != 0:
+                return None
+            size = wintypes.DWORD(0)
+            count = wintypes.DWORD(0)
+            fmt = 0x00000200  # PDH_FMT_DOUBLE
+            for _ in range(3):
+                status = pdh.PdhGetFormattedCounterArrayW(counter, fmt, ctypes.byref(size), ctypes.byref(count), None)
+                if status != 0x800007D2:  # PDH_MORE_DATA
+                    return None
+                buf = ctypes.create_string_buffer(size.value)
+                status = pdh.PdhGetFormattedCounterArrayW(counter, fmt, ctypes.byref(size), ctypes.byref(count), buf)
+                if status == 0x800007D2:
+                    continue
+                if status != 0:
+                    return None
+                items = ctypes.cast(buf, ctypes.POINTER(CounterItem))
+                result = {}
+                for i in range(count.value):
+                    item = items[i]
+                    m = re.match(r"pid_(\d+)_", item.szName or "")
+                    if m and item.FmtValue.CStatus in (0, 1):
+                        pid = m.group(1)
+                        result[pid] = result.get(pid, 0.0) + max(0.0, item.FmtValue.value.doubleValue) / (1024 * 1024)
+                return result
+        finally:
+            pdh.PdhCloseQuery(query)
+    except Exception:
+        return None
+    return None
+
+
+_memory_state = {"baseline": None, "miner": 0.0}
+
+
+def detect_ai_gpu_usage(conf, miner_running=None):
+    """AI first: pause only when a model server is running and the GPU memory not
+    used by SRBMiner exceeds AI_MODEL_VRAM_THRESHOLD_MB (default 4096 MiB)."""
+    thresh = parse_memory_mb(conf.get("AI_MODEL_VRAM_THRESHOLD_MB") or DEFAULT_AI_MODEL_VRAM_MB)
+    if thresh is None or thresh <= 0:
+        thresh = DEFAULT_AI_MODEL_VRAM_MB
+    ai_names = model_server_names(conf)
+
     rc, out, _ = _run_smi([
         "--query-compute-apps=pid,process_name,used_gpu_memory",
         "--format=csv,noheader,nounits",
     ])
-    if rc != 0:
-        return {"active": False, "processes": [], "summary": []}
-    return parse_compute_apps(out, vram_threshold_mb=thresh, ai_names=ai_names)
+    procs = {}
+    if rc == 0:
+        for p in parse_compute_apps(out, ai_names=ai_names):
+            prev = procs.get(p["pid"])
+            if prev is None or prev["vram_mb"] is None:
+                procs[p["pid"]] = p
+    for p in query_os_processes():
+        procs.setdefault(p["pid"], p)
+
+    models = [p for p in procs.values() if _is_model_server(p["name"], ai_names)]
+    miners = [p for p in procs.values() if _is_miner(p["name"])]
+    running = bool(miner_running) or bool(miners)
+    total = query_total_vram()
+
+    miner_mb = 0.0
+    counters = None
+    if running:
+        if miners and all(p["vram_mb"] is not None for p in miners):
+            miner_mb = sum(p["vram_mb"] for p in miners)
+        else:
+            counters = windows_gpu_process_memory()
+            if counters is not None and any(p["pid"] in counters for p in miners):
+                miner_mb = sum(counters.get(p["pid"], 0.0) for p in miners)
+            elif counters is not None and not miners:
+                # Miner process exists but Windows has not attributed any GPU memory yet.
+                miner_mb = 0.0
+            elif not models and total is not None and _memory_state["baseline"] is not None:
+                miner_mb = max(0.0, total - _memory_state["baseline"])
+            else:
+                miner_mb = _memory_state["miner"]
+        _memory_state["miner"] = miner_mb
+    else:
+        _memory_state["miner"] = 0.0
+        if total is not None:
+            _memory_state["baseline"] = total
+
+    non_miner = max(0.0, total - miner_mb) if total is not None else None
+    active = bool(models) and non_miner is not None and non_miner > thresh
+
+    model_mem = {}
+    if models:
+        if counters is None and any(p["vram_mb"] is None for p in models):
+            counters = windows_gpu_process_memory()
+        for p in models:
+            v = p["vram_mb"]
+            if v is None and counters is not None:
+                v = counters.get(p["pid"])
+            model_mem[p["pid"]] = v
+        if non_miner is None:
+            known = [v for v in model_mem.values() if v is not None]
+            if known:
+                non_miner = sum(known)
+                active = non_miner > thresh
+
+    reported = []
+    if active:
+        for p in models:
+            v = model_mem.get(p["pid"])
+            reported.append({"pid": p["pid"], "name": p["name"],
+                             "vram_mb": int(round(v)) if v is not None else None})
+    summary = [
+        f"{p['name']} ({p['vram_mb']} MB)" if p["vram_mb"] is not None else p["name"]
+        for p in reported
+    ]
+    return {
+        "active": active,
+        "processes": reported,
+        "summary": summary,
+        "total_vram_mb": int(round(total)) if total is not None else None,
+        "miner_vram_mb": int(round(miner_mb)),
+        "non_miner_vram_mb": int(round(non_miner)) if non_miner is not None else None,
+        "threshold_mb": int(round(thresh)),
+    }

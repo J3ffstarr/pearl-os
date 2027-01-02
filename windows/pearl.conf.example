@@ -20,10 +20,12 @@ SRBMINER_MD5=cbffb26388996e11d855a3b3fb349198
 PROFILE=auto
 HARD_MAX_POWER=450
 
-# ---- GPU Sharing (auto-pause when Hermes / Strata / Muse Glimmer uses the 4090) ----
-AI_VRAM_THRESHOLD_MB=512
+# ---- GPU Sharing (AI first: pause while a model server is loaded) ----
+# Pause when a model server is running and total VRAM minus SRBMiner's VRAM exceeds this.
+# Hermes desktop app and GUI/graphics clients are ignored.
+AI_MODEL_VRAM_THRESHOLD_MB=4096
 AI_RESUME_COOLDOWN_SECONDS=20
-AI_PROCESS_NAMES=strata,hermes,llama-server,llama,ollama,koboldcpp,vllm,comfyui
+AI_PROCESS_NAMES=strata,llama-server,ollama,koboldcpp,vllm,comfyui
 
 # ---- Dual-Boot OS Switcher (UEFI entry match order in bcdedit /enum firmware) ----
 PEARLOS_BOOT_MATCH=pearlos,samsung,usb

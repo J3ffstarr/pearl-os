@@ -187,6 +187,9 @@ class MinerManager:
     def start(self):
         with self.lock:
             self.desired_running = True
+            hold = getattr(self, "ai_hold_check", None)
+            if hold and hold():
+                return False, "mining paused: handed over to AI (Strata)"
             if self.paused:
                 return False, f"mining paused: {self.pause_reason}"
             if self.is_running():

@@ -29,6 +29,15 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*pearl_serv
     Stop-Process -Id $_.ProcessId -Force
 }
 
+# Restore the Strata automatic-start task if a mining handoff disabled it.
+try {
+    $runtime = Get-Content (Join-Path $env:ProgramData 'PearlOS/state/runtime-state.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($runtime.handoff_mode -eq "mine") {
+        schtasks /Change /TN StrataGlimmerServe /ENABLE | Out-Null
+        schtasks /Run /TN StrataGlimmerServe | Out-Null
+    }
+} catch {}
+
 # Reset GPU clocks back to stock
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
     & nvidia-smi -rgc | Out-Null

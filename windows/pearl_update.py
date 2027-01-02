@@ -77,7 +77,7 @@ def run_signed_update(tag="latest", repo=DEFAULT_REPO, url_base=None, target_dir
                 name = os.path.basename(member.filename)
                 if not name or name.lower() == "pearl.conf":
                     continue
-                if not name.endswith((".py", ".ps1", ".md", ".example")):
+                if not name.endswith((".py", ".ps1", ".cmd", ".md", ".example")):
                     continue
                 out_path = os.path.join(dest, name)
                 with zf.open(member, "r") as src, open(out_path + ".tmp", "wb") as dst:

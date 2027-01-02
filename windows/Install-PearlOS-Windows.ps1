@@ -45,7 +45,7 @@ if (-not (Test-Path $python)) {
 Write-Host "Using Python: $python" -ForegroundColor Cyan
 
 # Copy client files
-Get-ChildItem -Path $srcDir -File | Where-Object { $_.Extension -in ".py", ".ps1", ".example", ".md" } | ForEach-Object {
+Get-ChildItem -Path $srcDir -File | Where-Object { $_.Extension -in ".py", ".ps1", ".cmd", ".example", ".md" } | ForEach-Object {
     Copy-Item $_.FullName -Destination (Join-Path $appDir $_.Name) -Force
 }
 

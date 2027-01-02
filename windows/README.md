@@ -20,3 +20,22 @@ Windows mining client for **3DBRICK / TESTBENCH** managed by the same Pearl Rigs
 
 ## Uninstall
 Run `Uninstall-PearlOS-Windows.ps1` (pass `-PurgeConfig` to also delete `C:\ProgramData\PearlOS\pearl.conf`).
+
+
+## Local AI handoff (v2027.01.01-win2)
+
+GPU sharing pauses mining when a model server (Strata, llama-server, Ollama, KoboldCpp, vLLM, ComfyUI) is running and total GPU memory minus SRBMiner's memory exceeds `AI_MODEL_VRAM_THRESHOLD_MB` (default 4096). Hermes desktop and graphics clients are ignored.
+
+Local Hermes routines can switch the GPU without administrator rights:
+
+```powershell
+& C:\ProgramData\PearlOS\app\pearl-ai.cmd status
+& C:\ProgramData\PearlOS\app\pearl-ai.cmd mine
+& C:\ProgramData\PearlOS\app\pearl-ai.cmd ai
+```
+
+- `mine` stops Strata and disables the repeating `StrataGlimmerServe` task so Strata is not restarted every three minutes, then starts mining.
+- `ai` stops mining, re-enables and starts `StrataGlimmerServe`, and waits up to 180 seconds for `http://127.0.0.1:8095/health` to report that the model is loaded.
+- The selected mode persists across restarts.
+
+The equivalent API listens on `127.0.0.1:8080`: `GET /api/ai-handoff/status`, `POST /api/ai-handoff/mine`, and `POST /api/ai-handoff/ai`. Send `Authorization: Bearer <token>` using the token in `C:\ProgramData\PearlOS\ai-handoff.token`, which is readable by XOpla, SYSTEM, and Administrators.

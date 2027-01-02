@@ -6,7 +6,7 @@ import os
 import socket
 import time
 
-VERSION = "v2027.01.01-win"
+VERSION = "v2027.01.01-win2"
 DEFAULT_DASHBOARD_HOME = "https://pearl-rigs-jeff.netlify.app/dashboard.json"
 
 # Exact same Ed25519 public key pinned in PearlOS Linux (/etc/pearl/update-signing.pub)
@@ -58,6 +58,52 @@ def load_conf(path=None):
     except OSError:
         pass
     return d
+
+
+def migrate_gpu_sharing_config(path=None):
+    """Migrate old GPU-sharing settings in place, preserving other settings and file ACLs."""
+    p = path or conf_path()
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return False
+    bom = bytes([0xEF, 0xBB, 0xBF])
+    prefix = bom if raw.startswith(bom) else b""
+    text = raw[len(prefix):].decode("utf-8", errors="surrogateescape")
+    lines = text.splitlines(keepends=True)
+
+    def split(line):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]
+        if "=" not in body or body.lstrip().startswith("#"):
+            return "", "", end
+        k, v = body.split("=", 1)
+        return k.strip(), v, end
+
+    has_new = any(split(l)[0] == "AI_MODEL_VRAM_THRESHOLD_MB" for l in lines)
+    out = []
+    for line in lines:
+        key, val, end = split(line)
+        if key == "AI_PROCESS_NAMES":
+            names = [x.strip() for x in val.strip().strip('"').strip("'").split(",") if x.strip()]
+            kept = [x for x in names if "hermes" not in x.lower() and x.lower() != "llama"]
+            out.append("AI_PROCESS_NAMES=" + ",".join(kept or [
+                "strata", "llama-server", "ollama", "koboldcpp", "vllm", "comfyui"]) + end)
+        elif key == "AI_VRAM_THRESHOLD_MB":
+            if not has_new:
+                out.append("AI_MODEL_VRAM_THRESHOLD_MB=4096" + end)
+                has_new = True
+        else:
+            out.append(line)
+    new = prefix + "".join(out).encode("utf-8", errors="surrogateescape")
+    if new == raw:
+        return False
+    with open(p, "r+b") as f:
+        f.seek(0)
+        f.write(new)
+        f.truncate()
+    return True
 
 
 def load_json(path, default=None):

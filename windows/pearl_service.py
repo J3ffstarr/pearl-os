@@ -23,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pearl_common import (
+    migrate_gpu_sharing_config,
     DEFAULT_DASHBOARD_HOME,
     VERSION,
     lan_ip,
@@ -38,6 +39,7 @@ from pearl_gpu import apply_oc, detect_ai_gpu_usage, query_driver, query_gpus
 from pearl_miner import MinerManager, SRBMINER_DEFAULT_VERSION, query_srbminer_api
 from pearl_os_switch import reboot_into_pearlos
 from pearl_update import run_signed_update
+import pearl_handoff
 
 UA = f"pearl-windows/{VERSION}"
 ALLOWED_COMMANDS = {
@@ -98,7 +100,10 @@ class PearlWindowsAgent:
         self.base_url_at = 0.0
         self.last_dash_err = None
         self.stop_event = threading.Event()
+        self.policy_lock = threading.RLock()
         self.miner = MinerManager(self.conf, self.runtime_state)
+        self.miner.ai_hold_check = lambda: self.rt.get("handoff_mode") == "ai"
+        self.handoff = pearl_handoff.Handoff(self)
 
     def conf(self):
         return load_conf()
@@ -112,6 +117,15 @@ class PearlWindowsAgent:
             save_json(self.state_file, self.rt)
 
     def _apply_gpu_sharing_policy(self):
+        with self.policy_lock:
+            if self.rt.get("handoff_mode") == "ai":
+                self.ai_status = detect_ai_gpu_usage(self.conf(), miner_running=self.miner.is_running())
+                self.miner.set_paused(True, pearl_handoff.AI_REASON)
+                self.miner.pause_reason = pearl_handoff.AI_REASON
+                return
+            self._apply_gpu_sharing_policy_inner()
+
+    def _apply_gpu_sharing_policy_inner(self):
         c = self.conf()
         try:
             cooldown = int(c.get("AI_RESUME_COOLDOWN_SECONDS") or 20)
@@ -126,13 +140,15 @@ class PearlWindowsAgent:
             self.miner.set_paused(True, "manually paused from dashboard")
             return
 
-        ai = detect_ai_gpu_usage(c)
+        ai = detect_ai_gpu_usage(c, miner_running=self.miner.is_running())
         self.ai_status = ai
         now = time.time()
         if auto_pause and ai["active"]:
             self.ai_last_seen = now
             names = ", ".join(ai["summary"][:3]) or "local AI"
-            self.miner.set_paused(True, f"AI using GPU ({names})")
+            used = ai.get("non_miner_vram_mb")
+            detail = f"; {used / 1024:.1f} GB VRAM excluding miner" if used is not None else ""
+            self.miner.set_paused(True, f"AI model loaded: {names}{detail}")
         elif self.miner.paused:
             if not auto_pause or (now - self.ai_last_seen >= cooldown):
                 self.miner.set_paused(False)
@@ -208,6 +224,10 @@ class PearlWindowsAgent:
             mver = self.rt.get("miner_version") or c.get("SRBMINER_VERSION") or SRBMINER_DEFAULT_VERSION
 
         gs["active_ai_processes"] = self.ai_status.get("summary") or []
+        gs["handoff_mode"] = self.rt.get("handoff_mode") or "auto"
+        for k in ("total_vram_mb", "miner_vram_mb", "non_miner_vram_mb", "threshold_mb"):
+            if k in self.ai_status:
+                gs[k] = self.ai_status[k]
         worker = sheet.get("worker") or c.get("WORKER_NAME") or "3DBRICK"
 
         return {
@@ -563,8 +583,24 @@ def make_handler(agent):
             self.end_headers()
             self.wfile.write(body)
 
+        def _handoff(self, method, p):
+            denied = pearl_handoff.authorize(self)
+            if denied:
+                return self._send(*denied)
+            routes = {
+                ("GET", "/api/ai-handoff/status"): "status",
+                ("POST", "/api/ai-handoff/mine"): "mine",
+                ("POST", "/api/ai-handoff/ai"): "ai",
+            }
+            action = routes.get((method, p))
+            if not action:
+                return self._send(404, {"error": "unknown AI handoff endpoint"})
+            return self._send(*agent.handoff.request(action))
+
         def do_GET(self):
             p = self.path.split("?")[0].rstrip("/")
+            if p == "/api/ai-handoff" or p.startswith("/api/ai-handoff/"):
+                return self._handoff("GET", p)
             stats = agent.collect_stats()
             if p in ("/api/stats", "/api"):
                 return self._send(200, stats)
@@ -579,6 +615,8 @@ def make_handler(agent):
 
         def do_POST(self):
             p = self.path.split("?")[0].rstrip("/")
+            if p == "/api/ai-handoff" or p.startswith("/api/ai-handoff/"):
+                return self._handoff("POST", p)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(min(n, 65536)) if n else b"{}"
@@ -601,6 +639,11 @@ def main():
     ap.add_argument("--port", type=int, help="Override local HTTP port")
     args = ap.parse_args()
 
+    try:
+        if migrate_gpu_sharing_config():
+            log_event("config", "migrated GPU-sharing settings; Hermes and GUI clients ignored")
+    except Exception as e:
+        log_event("config-err", f"could not migrate pearl.conf; new GPU-sharing rules still apply: {e}")
     agent = PearlWindowsAgent(run_miner=not args.no_miner)
     if args.once:
         agent.report_once()
@@ -610,6 +653,15 @@ def main():
     port = args.port or int(c.get("WEB_PORT") or 8080)
     srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(agent))
     srv.daemon_threads = True
+
+    for label, init in (
+        ("CLI wrapper", pearl_handoff.ensure_cli),
+        ("AI handoff token", lambda: pearl_handoff.ensure_token(c)),
+    ):
+        try:
+            init()
+        except Exception as e:
+            log_event("handoff-err", f"could not initialize {label}: {e}")
 
     threading.Thread(target=agent.supervisor_loop, daemon=True).start()
     threading.Thread(target=agent.reporter_loop, daemon=True).start()
