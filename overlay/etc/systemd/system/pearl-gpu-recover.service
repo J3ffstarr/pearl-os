@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS reboot if NVIDIA GPUs are on PCI but the driver sees none
+Description=VaporwaveOS reboot if NVIDIA GPUs are on PCI but the driver sees none
 
 [Service]
 Type=oneshot

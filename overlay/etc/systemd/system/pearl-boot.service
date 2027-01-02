@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS boot config (hostname, timezone)
+Description=VaporwaveOS boot config (hostname, timezone)
 After=local-fs.target NetworkManager.service
 Wants=NetworkManager.service
 Before=network-online.target pearl-miner.service pearl-status.service

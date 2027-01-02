@@ -57,7 +57,7 @@ def draw(s):
     lines = [
         "\033[2J\033[H",
         f"{c_pri}======================================================================{c_rst}",
-        f"{c_pri}  PEARLOS FOR WINDOWS  //  {s.get('rig_name', '3DBRICK')}  //  {s.get('pearlos_version', '')}{c_rst}",
+        f"{c_pri}  VAPORWAVEOS FOR WINDOWS  //  {s.get('rig_name', '3DBRICK')}  //  {s.get('pearlos_version', '')}{c_rst}",
         f"{c_pri}======================================================================{c_rst}",
         f"  STATUS   : {status}   MODE: {c_acc}{mode.upper()}{c_rst}",
         f"  HASHRATE : {c_acc}{hr:.2f} GH/s{c_rst}   SHARES: {s.get('accepted',0)} A / {s.get('rejected',0)} R",
@@ -94,7 +94,7 @@ def main():
             s = api_get("/api/stats")
             draw(s)
         except Exception as e:
-            sys.stdout.write(f"\033[2J\033[HWaiting for PearlOS Windows service at {URL} ({e})...\n")
+            sys.stdout.write(f"\033[2J\033[HWaiting for VaporwaveOS Windows service at {URL} ({e})...\n")
             sys.stdout.flush()
             s = None
         for _ in range(20):

@@ -35,6 +35,12 @@ for _name, _main in (("green", "#00ff66"), ("red", "#ff3048"), ("blue", "#278dff
                  _main, mix(_main, "#ffffff", .40), "#f5fff8"],
     }
 
+PALETTES["vaporwave"] = {
+ "main":"#ff71ce","light":"#ffb6ee","white":"#fff2ff",
+ "mid":"#a34ba8","dim":"#682c83","dark":"#3c165d","bg":"#16052b","bg2":"#260b40",
+ "rain":["#392052","#52276f","#71338f","#9141ad","#b54cc4","#dc55ce","#ff71ce","#72edff","#fff5ff"]
+}
+
 for _p in PALETTES.values():
     _p["halo"] = mix(BLACK, _p["main"], .20)
     _p["halo2"] = mix(BLACK, _p["main"], .08)
@@ -356,7 +362,7 @@ class Screens:
     def farm(self, c, farm, stale, accent, name=""):
         h = self.strip_height()
         y = c.h-h
-        bg = "#080d14"
+        bg = "#1d0833"
         data = farm or {}
         raw = data.get("rigs") or []
         if isinstance(raw, dict):
@@ -404,7 +410,7 @@ class Screens:
             ptxt = "CA" + "$" + f"{float(profit):,.2f}" if num(profit) is not None else "--"
         summary = "FARM TOTAL: " + (" + ".join(parts) if parts else "--") + "    |    24H PROFIT: " + ptxt
         c.panel(0, y, c.w, h, "", accent, bg, double=True)
-        left = " PEARL FARM" + ("  [STALE]" if stale else ("  [WAITING FOR DASHBOARD]" if not farm else "")) + " "
+        left = " VAPORWAVE FARM" + ("  [STALE]" if stale else ("  [WAITING FOR DASHBOARD]" if not farm else "")) + " "
         c.text(2, y, left, "#ffcf58" if stale else accent, bg)
         if len(summary) + len(left) + 10 <= c.w:
             c.text(c.w-len(summary)-3, y, " " + summary + " ", "#ffffff", bg)
@@ -419,7 +425,7 @@ class Screens:
             r = find(key)
             if i:
                 for yy in range(y+1,y+h-1):
-                    c.put(x,yy,"│","#435268",bg)
+                    c.put(x,yy,"│","#773d91",bg)
             if r is None:
                 status, col, hr, temp = "UNAVAILABLE", "#8793a3", None, None
             else:
@@ -503,9 +509,9 @@ class Screens:
             c.center(y,label,p["main"],bg,xx,ww)
             c.center(y+2,value,color,bg,xx,ww)
 
-    def render(self,mode,s,farm=None,stale=False,color="green",elapsed=0.0,glitch=None):
+    def render(self,mode,s,farm=None,stale=False,color="vaporwave",elapsed=0.0,glitch=None):
         w,h=self.cols,self.rows
-        p=PALETTES.get(color,PALETTES["green"])
+        p=PALETTES.get(color,PALETTES["vaporwave"])
         bottom=h-self.strip_height()
         c=Canvas(w,h)
         active=mode
@@ -525,15 +531,17 @@ class Screens:
             self.clock(c,s,bottom)
         elif active=="graph":
             self.graph(c,s,bottom)
-        accents={"matrix":p["main"],"retro":"#ffcf40","clock":"#f0f3fa","graph":"#38d8ed"}
+        elif active=="vaporwave":
+            self.vapor_default(c,s,bottom)
+        accents={"vaporwave":"#ff71ce","matrix":p["main"],"retro":"#ff71ce","clock":"#ff71ce","graph":"#01cdfe"}
         accent=accents.get(active,p["main"])
         self.alerts(c,s,bottom-1)
         if mode=="slideshow":
             nxt=seq[(idx+1)%len(seq)]
             remain=max(1,math.ceil(interval-(elapsed%interval)))
-            label=f" SLIDESHOW  {idx+1}/{len(seq)}   {active.upper()}   >   next: {nxt.upper()} in {remain}s "
-            c.rect(0,0,w,1,"#151b2a")
-            c.center(0,label,"#f0f3fa","#151b2a")
+            label=f" VAPORWAVEOS  //  SLIDESHOW  {idx+1}/{len(seq)}   {active.upper()}   >   next: {nxt.upper()} in {remain}s "
+            c.rect(0,0,w,1,"#35104f")
+            c.center(0,label,"#f5e6ff","#35104f")
         self.farm(c,farm,stale,accent,s.get("name",""))
         return c
 
@@ -563,7 +571,7 @@ class Screens:
 
         cycle=elapsed%24.0
         scale=2 if w>=120 else 1
-        wordw=Canvas.big_width("PEARL",scale)
+        wordw=Canvas.big_width("VAPORWAVE",scale)
         if cycle < 12:
             fade=max(.1,min(1.0,(cycle+.6)/1.5,(12-cycle)/2.0))
             for k in range(2):
@@ -571,7 +579,7 @@ class Screens:
                     rx=max(2,int(w*.06)); ry=2 if bottom<40 else 3
                 else:
                     rx=max(2,w-wordw-int(w*.06)); ry=max(2,bottom-7*scale//2-3)
-                c.big(rx,ry,"PEARL",scale,mix(BLACK,p["light"],fade))
+                c.big(rx,ry,"VAPORWAVE",scale,mix(BLACK,p["light"],fade))
 
         hw=142 if w>=200 else min(w-4,max(76,int(w*.82)))
         hw=min(hw,w-4)
@@ -585,7 +593,7 @@ class Screens:
         bg=p["bg"]
         flick=(self.frame%64 in (31,32)) if glitch is None else glitch
         border=p["light"] if flick else p["main"]
-        c.panel(hx,hy,hw,hh,f"PEARLOS  //  {s.get('name','3DBRICK')}",border,bg,True)
+        c.panel(hx,hy,hw,hh,f"VAPORWAVEOS  //  {s.get('name','3DBRICK')}",border,bg,True)
         c.panel(hx+1,hy+1,hw-2,hh-2,"",p["dark"],bg,False)
         c.text(hx+3,hy+2,"LIVE HASHRATE",p["main"],bg)
         gpu=str(s.get("gpu") or "GPU")
@@ -617,23 +625,23 @@ class Screens:
 
     def retro(self,c,s,bottom,elapsed):
         w=c.w;h=bottom
-        bg="#100c32"
+        bg="#190733"
         c.rect(0,0,w,h,bg)
         r=random.Random(42)
         for i in range(w//2):
             x=r.randrange(w);y=r.randrange(max(1,h-8))
-            col=["#ffffff","#6b67b5","#ffcf40","#55d9ff"][i%4]
+            col=["#ffffff","#6b67b5","#ff71ce","#55d9ff"][i%4]
             c.put(x,y,"+" if i%11==0 else ".",col,bg)
         scale=3 if h>=50 and w>=180 else (2 if w>=120 else 1)
         y=2 if h>=45 else 1
-        _,hh=c.big_center(y,"PEARL ARCADE",scale,"#ffcf40",bg,
-                          gradient=["#fff3a0","#ffcf40","#ffcf40","#ff9d32","#ff9d32","#ff5d8f","#ff5d8f"])
+        _,hh=c.big_center(y,"VAPORWAVE ARCADE",scale,"#ff71ce",bg,
+                          gradient=["#fff5ff","#ffe29a","#ffb5e9","#ff71ce","#ff71ce","#c77dff","#b967ff"])
         y+=hh+1
         c.center(y,"*  1UP  "+str(s.get("name","3DBRICK")).upper()+"  *   MINING ADVENTURE   *   STAGE 01  *","#70e6ff",bg)
         y+=2
         ph=max(12,min(h-y-6,32))
         lx=max(2,w//20);panelw=w-2*lx
-        c.panel(lx,y,panelw,ph,"PLAYER SCORE","#70e6ff","#191447",False)
+        c.panel(lx,y,panelw,ph,"PLAYER SCORE","#70e6ff","#2b0d46",False)
         for xx in (lx,lx+panelw-1):
             for yy in (y,y+ph-1):
                 c.put(xx,yy,"█","#ff5d8f",bg)
@@ -642,8 +650,8 @@ class Screens:
         while sc>1 and ((7*sc+1)//2 > ph-10 or Canvas.big_width(hs,sc)>panelw*.60):
             sc-=1
         score_y=y+3
-        c.center(y+1,"HASHRATE SCORE","#ffcf40","#191447")
-        bw,_=c.big_center(score_y,hs,sc,"#ffffff","#191447",
+        c.center(y+1,"HASHRATE SCORE","#ff71ce","#2b0d46")
+        bw,_=c.big_center(score_y,hs,sc,"#ffffff","#2b0d46",
                           gradient=["#ffffff","#ffffff","#b7f7ff","#70e6ff","#70e6ff","#55b8ff","#55b8ff"],
                           x=lx+2,w=panelw-4)
         invader1=["00100000100","00010001000","00111111100","01101110110",
@@ -662,50 +670,136 @@ class Screens:
         sw=len(pix[0])
         leftx=lx+(side-sw)//2
         rightx=lx+panelw-side+(side-sw)//2
-        c.pixels(leftx,score_y,pix,"#ff5d8f","#191447")
-        c.pixels(rightx,score_y,pix,"#8dff70","#191447")
+        c.pixels(leftx,score_y,pix,"#ff5d8f","#2b0d46")
+        c.pixels(rightx,score_y,pix,"#05ffa1","#2b0d46")
         sy=score_y+(7*sc+1)//2+1
-        c.center(sy,"T E R A H A S H E S   /   S E C O N D","#ffcf40","#191447")
+        c.center(sy,"T E R A H A S H E S   /   S E C O N D","#ff71ce","#2b0d46")
         my=max(sy+2,min(y+ph-4,sy+6))
         pool,pc=self.pool(s)
         vals=[("HEAT",fmt(s.get("temp"),"C")),("POWER",fmt(s.get("power")," W")),
               ("FAN",fmt(s.get("fan"),"%")),("POOL","ONLINE" if s.get("connected") else pool),
               ("TIME",s.get("uptime") or "--")]
-        colors=["#ffcf40","#ff8f70","#70e6ff","#8dff70","#e9a6ff"]
+        colors=["#ff71ce","#ff8f70","#70e6ff","#05ffa1","#e9a6ff"]
         for i,(lab,val) in enumerate(vals):
             xx=lx+2+i*(panelw-4)//5
             ww=(panelw-4)//5
-            c.center(my,lab,colors[i],"#191447",xx,ww)
-            c.center(my+2,val,"#ffffff","#191447",xx,ww)
+            c.center(my,lab,colors[i],"#2b0d46",xx,ww)
+            c.center(my+2,val,"#ffffff","#2b0d46",xx,ww)
         ground=h-3
-        for x in range(w):
-            if ground>y+ph:
-                c.put(x,ground-0,"▀","#55d9a0",bg)
-            for yy in range(max(y+ph+1,ground+1),h-1):
-                c.put(x,yy,"▓" if (x//2+yy)%3 else "▒","#62449c",bg)
+        self.vapor_grid(c,max(y+ph+2,h-8),h-1)
         bonus=f"♥  SHARES {s.get('accepted',0)}   ♥   REJECTED {s.get('rejected',0)}   ♥"
         if ground-1>y+ph:
-            c.center(ground-1,bonus,"#ffcf40",bg)
+            c.center(y+ph,bonus,"#ffe66d",bg)
+
+    def vapor_background(self,c,h,bg):
+        for y in range(h):
+            t=y/max(1,h-1)
+            c.rect(0,y,c.w,1,mix(bg,"#35104f",.12+.65*math.sin(t*math.pi)))
+
+    def vapor_sun(self,c,cx,cy,rx,ry):
+        # Draw at half-cell vertical resolution for a smoother sunset.
+        for y in range(cy-ry//2,cy+ry//2+2):
+            if not (0<=y<c.h):continue
+            for x in range(cx-rx,cx+rx+1):
+                if not (0<=x<c.w):continue
+                vals=[]
+                for half in (0,1):
+                    py=(y-cy)*2+half
+                    inside=((x-cx)/max(1,rx))**2+(py/max(1,ry))**2<=1
+                    stripe=py>ry*.12 and (py%6 in (4,5))
+                    vals.append(inside and not stripe)
+                if not any(vals):continue
+                t=max(0,min(1,((y-cy)*2+ry)/max(1,2*ry)))
+                col=mix("#fff08a","#ff71ce",min(1,t*1.4)) if t<.72 else mix("#ff71ce","#c35cff",(t-.72)/.28)
+                under=c.g[y][x][2]
+                if all(vals):c.put(x,y,"█",col,under)
+                elif vals[0]:c.put(x,y,"▀",col,under)
+                else:c.put(x,y,"▄",col,under)
+
+    def vapor_overlay(self,before,c):
+        # Preserve gradient backgrounds between foreground glyphs.
+        for y,row in enumerate(c.g):
+            for x,cell in enumerate(row):
+                if cell is not before[y][x] and cell[2]=="#130426":
+                    row[x]=(cell[0],cell[1],before[y][x][2])
+
+    def vapor_grid(self,c,start,h):
+        if h-start<2:return
+        for y in range(max(0,start),h):
+            t=(y-start+2)/(h-start+1)
+            rowbg=mix("#190733","#10021f",(y-start)/max(1,h-start))
+            horiz=y==start or (y-start) in (2,5,9,14,20)
+            c.rect(0,y,c.w,1,rowbg,"─" if horiz else " ","#a84bb5")
+            for k in range(-12,13):
+                x=int(c.w/2+k*(c.w/12)*t)
+                ch="┼" if horiz else ("/" if k<0 else ("\\" if k>0 else "|"))
+                c.put(x,y,ch,"#e65fc4",rowbg)
+
+    def vapor_default(self,c,s,h):
+        w=c.w;bg="#130426"
+        self.vapor_background(c,h,bg)
+        c.rect(0,0,w,2,"#2b0d46")
+        c.text(3,1,"VAPORWAVEOS  //  "+str(s.get("name","3DBRICK")),"#ff8cde","#2b0d46")
+        now=self.localtime(s)
+        right=now.strftime("%A  %H:%M").upper()
+        c.text(max(3,w-len(right)-3),1,right,"#01e5ff","#2b0d46")
+        c.text(3,2,"═"*(w-6),"#a84bb5")
+
+        horizon=max(36,h-12)
+        if h>=45:
+            self.vapor_sun(c,int(w*.76),horizon-16,int(w*.17),28)
+        self.vapor_grid(c,horizon,h-1)
+
+        title_scale=3 if w>=180 and h>=45 else 1
+        _,th=c.big(10,6,"VAPORWAVE",title_scale,"#ff71ce",None,
+                   gradient=["#fff4ff","#ffe0fa","#ffb3ee","#ff71ce","#ff71ce","#d35ee8","#a855f7"])
+        c.big(10,6+th+1,"OS",title_scale,"#01e5ff",None,
+              gradient=["#c4ffff","#8ffaff","#52efff","#01e5ff","#01cce8","#36b6ff","#8c8cff"])
+
+        hx=8;hy=6+2*th+5
+        hw=min(w-16,max(70,int(w*.48)))
+        panelbg="#1b0730"
+        ph=max(12,min(22,horizon-hy-2))
+        c.panel(hx,hy,hw,ph,"LIVE HASHRATE","#ff71ce",panelbg,True)
+        hs=fmt(s.get("hash_ths"),"",1)
+        scale=3 if ph>=18 else 2
+        while scale>1 and Canvas.big_width(hs,scale)+15>hw:scale-=1
+        bw,bh=c.big(hx+4,hy+2,hs,scale,"#01e5ff",panelbg,
+                    gradient=["#eaffff","#b8ffff","#71f5ff","#01e5ff","#01e5ff","#36b6ff","#a78bfa"])
+        c.text(hx+7+bw,hy+2+max(0,bh-2),"TH/s","#b8ffff",panelbg)
+        pool,pc=self.pool(s)
+        c.text(hx+4,hy+ph-3,f"POOL {pool}    |    {s.get('accepted',0)} accepted shares","#f0dcff",panelbg,hw-8)
+
+        metrics=[("GPU TEMP",fmt(s.get("temp"),"C")),("POWER",fmt(s.get("power")," W")),
+                 ("FAN",fmt(s.get("fan"),"%")),("UPTIME",str(s.get("uptime") or "--"))]
+        gap=2;mw=(w-16-gap*3)//4
+        my=horizon+1
+        mh=max(4,h-my-2)
+        for i,(label,value) in enumerate(metrics):
+            x=8+i*(mw+gap)
+            c.panel(x,my,mw,mh,label,"#01e5ff" if i%2 else "#ff71ce",panelbg,False)
+            c.center(my+mh//2,value,"#fff0ff",panelbg,x+1,mw-2)
 
     def clock(self,c,s,bottom):
-        w=c.w;h=bottom;bg="#05070c"
-        c.rect(0,0,w,h,bg)
+        w=c.w;h=bottom;bg="#130426"
+        self.vapor_background(c,h,bg)
+        background=[row[:] for row in c.g]
         now=self.localtime(s)
         tm=now.strftime("%H:%M")
-        scale=max(1,min((w-12)//29,int((h*.43)*2/7),10))
+        scale=max(1,min((w-12)//29,int((h*.43)*2/7),8))
         clockh=(7*scale+1)//2
         hs=fmt(s.get("hash_ths"),"",1)
         hscl=max(1,min((w-35)//max(1,len(hs)*6),int((h*.23)*2/7),5))
         hsh=(7*hscl+1)//2
         total=clockh+hsh+10
-        y=max(1,(h-total)//2)
+        y=max(3,(h-total)//2)
         c.big_center(y,tm,scale,"#ffffff",bg,
-                     gradient=["#ffffff","#ffffff","#f2f6ff","#e5edff","#d5e3ff","#c2d6ff","#b0c9ff"])
+                     gradient=["#ffffff","#ffffff","#ffd6f4","#ffb5e9","#f58ddd","#df70df","#b967ff"])
         y+=clockh+1
         date=now.strftime("%A, %B %d").replace(" 0"," ").upper()
-        c.center(y,date+"   •   "+str(s.get("timezone") or "America/Edmonton").split("/")[-1].replace("_"," ").upper(),"#aab6ca",bg)
+        c.center(y,date+"   •   "+str(s.get("timezone") or "America/Edmonton").split("/")[-1].replace("_"," ").upper(),"#cbb5f5",bg)
         y+=2
-        c.text(max(4,w//8),y,"─"*(w-2*max(4,w//8)),"#263244",bg)
+        c.text(max(4,w//8),y,"─"*(w-2*max(4,w//8)),"#71359c",bg)
         y+=2
         bw=Canvas.big_width(hs,hscl)
         us=max(1,hscl//2)
@@ -713,21 +807,25 @@ class Screens:
         while hscl>1 and bw+uw+5>w-6:
             hscl-=1;us=max(1,hscl//2);bw=Canvas.big_width(hs,hscl);uw=Canvas.big_width("TH/S",us)
         x=(w-(bw+uw+5))//2
-        _,bh=c.big(x,y,hs,hscl,"#5ef2c0",bg)
-        c.big(x+bw+5,y+max(0,bh-(7*us+1)//2),"TH/S",us,"#5ef2c0",bg)
+        _,bh=c.big(x,y,hs,hscl,"#01cdfe",bg)
+        c.big(x+bw+5,y+max(0,bh-(7*us+1)//2),"TH/S",us,"#01cdfe",bg)
         y+=max(hsh,bh)+2
         pool,pc=self.pool(s)
         line=f"{s.get('name','3DBRICK')}     {fmt(s.get('temp'),'C')}     {fmt(s.get('power'),' W')}     FAN {fmt(s.get('fan'),'%')}     POOL {pool}     UP {s.get('uptime') or '--'}"
-        c.center(min(h-2,y),line,"#c4cede",bg)
+        c.center(min(h-2,y),line,"#f2dcff",bg)
+        self.vapor_overlay(background,c)
+        c.text(3,1,"VAPORWAVEOS  //  WALL CLOCK","#01e5ff")
+        grid=min(h-1,y+3)
+        self.vapor_grid(c,grid,h-1)
 
     def graph(self,c,s,bottom):
-        w=c.w;h=bottom;bg="#050c14"
+        w=c.w;h=bottom;bg="#130426"
         c.rect(0,0,w,h,bg)
-        accent="#38d8ed"
-        c.text(3,1,"PEARLOS  //  LIVE HASHRATE",accent,bg)
+        accent="#01cdfe"
+        c.text(3,1,"VAPORWAVEOS  //  LIVE HASHRATE",accent,bg)
         now=self.localtime(s)
         right=str(s.get("name","3DBRICK"))+"   "+now.strftime("%H:%M:%S")
-        c.text(max(3,w-len(right)-3),1,right,"#b9c9da",bg)
+        c.text(max(3,w-len(right)-3),1,right,"#ead7ff",bg)
         hs=fmt(s.get("hash_ths"),"",1)
         sc=2 if h>=40 else 1
         _,bh=c.big(3,3,hs,sc,"#e8fbff",bg)
@@ -741,13 +839,13 @@ class Screens:
         sw=max(1,(w-start-3)//3)
         for i,(lab,val) in enumerate(stats):
             xx=start+i*sw
-            c.text(xx,3,lab,"#8098ae",bg)
+            c.text(xx,3,lab,"#b69bd6",bg)
             c.text(xx,5,val+" TH/s","#e8fbff",bg)
         gx=12;gy=max(8,3+bh+2)
         gy2=h-6
         gw=w-gx-4
         gh=max(3,gy2-gy)
-        c.panel(1,gy-1,w-2,gh+3,"","#20394c",bg,False)
+        c.panel(1,gy-1,w-2,gh+3,"","#ff71ce",bg,False)
         if vals:
             lo=min(vals);hi=max(vals)
             spread=max(2.0,hi-lo)
@@ -762,8 +860,8 @@ class Screens:
         for k in range(5):
             yy=gy+round(k*(gh-1)/4)
             val=hi-(hi-lo)*k/4
-            c.text(2,yy,f"{val:8.1f}","#91a9bd",bg)
-            c.text(gx,yy,"·"*gw,"#254052",bg)
+            c.text(2,yy,f"{val:8.1f}","#cbb5f5",bg)
+            c.text(gx,yy,"·"*gw,"#492266",bg)
         if self.history:
             hist=list(self.history)
             t0,t1=hist[0][0],hist[-1][0]
@@ -789,21 +887,21 @@ class Screens:
                     top=a<=row*2<=b
                     bot=a<=row*2+1<=b
                     if top or bot:
-                        fillbg="#0c2939" if row*2+1>b else bg
+                        fillbg="#40155e" if row*2+1>b else bg
                         c.put(gx+xx,gy+row,"█" if top and bot else ("▀" if top else "▄"),
                               "#c5fbff" if xx==gw-1 else accent,fillbg)
                     elif row*2>b:
-                        c.put(gx+xx,gy+row,"█","#0c2939",bg)
+                        c.put(gx+xx,gy+row,"█","#40155e",bg)
             def stamp(t):
                 try:return datetime.fromtimestamp(t,ZoneInfo(s.get("timezone") or "America/Edmonton")).strftime("%H:%M:%S")
                 except Exception:return "--"
-            c.text(gx,gy+gh,stamp(t0),"#91a9bd",bg)
-            c.center(gy+gh,"TH/s over time"+("  • simulated preview history" if s.get("preview_history") else ""),"#91a9bd",bg)
-            c.text(gx+gw-8,gy+gh,stamp(t1),"#91a9bd",bg)
+            c.text(gx,gy+gh,stamp(t0),"#cbb5f5",bg)
+            c.center(gy+gh,"TH/s over time"+("  • simulated preview history" if s.get("preview_history") else ""),"#cbb5f5",bg)
+            c.text(gx+gw-8,gy+gh,stamp(t1),"#cbb5f5",bg)
         else:
-            c.center(gy+gh//2,"Collecting hashrate samples...","#91a9bd",bg)
+            c.center(gy+gh//2,"Collecting hashrate samples...","#cbb5f5",bg)
         pool,pc=self.pool(s)
-        c.center(h-2,f"TEMP {fmt(s.get('temp'),'C')}     POWER {fmt(s.get('power'),' W')}     FAN {fmt(s.get('fan'),'%')}     POOL {pool}     UP {s.get('uptime') or '--'}","#c4d5e5",bg)
+        c.center(h-2,f"TEMP {fmt(s.get('temp'),'C')}     POWER {fmt(s.get('power'),' W')}     FAN {fmt(s.get('fan'),'%')}     POOL {pool}     UP {s.get('uptime') or '--'}","#f2dcff",bg)
 
 
 def load_module(path,name):
@@ -813,6 +911,38 @@ def load_module(path,name):
     mod=importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
+
+def make_boot_splash(cols,rows):
+    asset=load_module(os.path.join(os.path.dirname(os.path.abspath(__file__)),"pearl-boot-splash.py"),"pearl_boot_splash")
+    data=zlib.decompress(base64.b64decode(asset.DATA))
+    c=Canvas(cols,rows,"#100320")
+    xs=[min(asset.WIDTH-1,int(x*asset.WIDTH/max(1,cols))) for x in range(cols)]
+    colors=asset.PALETTE
+    for y in range(rows):
+        top=min(asset.HEIGHT-1,int((2*y)*asset.HEIGHT/max(1,2*rows)))*asset.WIDTH
+        bot=min(asset.HEIGHT-1,int((2*y+1)*asset.HEIGHT/max(1,2*rows)))*asset.WIDTH
+        row=c.g[y]
+        for x,sx in enumerate(xs):
+            a=colors[data[top+sx]];b=colors[data[bot+sx]]
+            row[x]=(" ",a,a) if a==b else ("▀",a,b)
+    # Replace downsampled small lettering with crisp console text.
+    def clear(x0,y0,x1,y1):
+        for yy in range(int(y0*rows),int(y1*rows)+1):
+            for xx in range(int(x0*cols),int(x1*cols)):
+                col=mix("#100320","#63216f",yy/max(1,rows*.72))
+                c.put(xx,yy," ",col,col)
+    clear(.055,.415,.43,.49)
+    clear(.055,.55,.46,.69)
+    text_scale=2 if cols>=180 and rows>=50 else 1
+    title="" 
+    c.text(int(cols*.066),int(rows*.44),"MINING  /  Pearl (PRL)","#01e5ff",
+           mix("#100320","#63216f",.44/.72))
+    px=int(cols*.066);py=int(rows*.57)
+    pw=min(cols-px-2,max(30,int(cols*.36)))
+    c.panel(px,py,pw,max(3,int(rows*.08)),"","#ff71ce","#1b062b",False)
+    c.center(py+max(1,int(rows*.08)//2),"Starting VaporwaveOS...","#ffffff","#1b062b",px+1,pw-2)
+    return c
+
 
 class Framebuffer:
     """Cached bitmap rendering directly to the Linux framebuffer; update changed runs only."""
@@ -1195,6 +1325,31 @@ class Runtime:
                         c.put(x,y,ch,fg,bg)
                     x+=1
 
+    def boot_splash(self,cols,rows):
+        marker="/run/pearlos-vaporwave-splash"
+        if self.__dict__.get("_boot_splash_checked",False):
+            return
+        self._boot_splash_checked=True
+        try:
+            if "--once" in sys.argv or os.ttyname(sys.stdout.fileno())!="/dev/tty1":
+                return
+            if os.path.exists(marker):
+                return
+        except (OSError,ValueError):
+            return
+        try:
+            active=read_file("/sys/class/tty/tty0/active")
+            if active and active!="tty1":
+                return
+            c=make_boot_splash(cols,rows)
+            with open(marker,"w") as f:
+                f.write("VaporwaveOS\n")
+            self.output.present(c)
+            time.sleep(3)
+            self.output.invalidate()
+        except Exception as e:
+            print("[pearl-display] boot splash unavailable:",type(e).__name__,file=sys.stderr)
+
     def draw(self,ping_cache=None):
         d=self.d
         self.open_output()
@@ -1209,6 +1364,7 @@ class Runtime:
             size=d.shutil.get_terminal_size((160,50))
             cols,rows=max(20,size.columns),max(12,size.lines)
         self.screens.resize(cols,rows)
+        self.boot_splash(cols,rows)
         dt=min(1.0,max(0,now-self.last_frame))
         self.last_frame=now
         self.screens.step(dt)
@@ -1217,7 +1373,12 @@ class Runtime:
         color=matrix_color(d.conf_cached(30.0))
         if self.mode=="neon":
             c=Canvas(cols,rows,"#0a0014")
-            self.legacy_canvas(c,ping_cache if ping_cache is not None else {"v":None,"t":0})
+            theme=(d.conf_cached(30.0).get("THEME") or "VAPORWAVE").upper()
+            if theme=="VAPORWAVE" and cols>=100 and rows>=50:
+                self.screens.vapor_default(c,self.stats,rows-self.screens.strip_height())
+                self.screens.alerts(c,self.stats,rows-self.screens.strip_height()-1)
+            else:
+                self.legacy_canvas(c,ping_cache if ping_cache is not None else {"v":None,"t":0})
             self.screens.farm(c,farm,stale,"#ff2bd6",self.stats.get("name",""))
         else:
             c=self.screens.render(self.mode,self.stats,farm,stale,color,now-self.started)

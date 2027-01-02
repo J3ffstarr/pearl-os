@@ -4,7 +4,7 @@
 load_conf
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
-echo "  PearlOS - free SRBMiner pearlhash mining OS"
+echo "  VaporwaveOS - free SRBMiner pearlhash mining OS"
 echo "  Host: $(hostname)   IP: $(hostname -I 2>/dev/null)"
 echo "  Config: $PEARL_CONF"
 echo "  Status page: http://${IP}:$(cfg_default WEB_PORT 8080)"

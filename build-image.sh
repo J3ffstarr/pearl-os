@@ -88,7 +88,7 @@ configfile /grub.cfg
 EOF
 cat > "$WORK/esp-grub.cfg" <<EOF
 set timeout=3
-menuentry "PearlOS" {
+menuentry "VaporwaveOS" {
     linux /vmlinuz root=UUID=$ROOTUUID ro nomodeset
     initrd /initrd.img
 }
@@ -103,7 +103,7 @@ mdir -i "${LOOP}p2" -/
 cat > "$MNT/etc/default/grub" <<'EOF'
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=3
-GRUB_DISTRIBUTOR="PearlOS"
+GRUB_DISTRIBUTOR="VaporwaveOS"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_CMDLINE_LINUX="nomodeset"
 EOF

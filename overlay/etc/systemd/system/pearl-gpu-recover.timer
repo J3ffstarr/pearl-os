@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS GPU presence check
+Description=VaporwaveOS GPU presence check
 
 [Timer]
 OnBootSec=3min

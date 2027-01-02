@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS Wi-Fi power-save off, Wi-Fi/gateway watchdog and disconnect event log
+Description=VaporwaveOS Wi-Fi power-save off, Wi-Fi/gateway watchdog and disconnect event log
 After=NetworkManager.service pearl-boot.service
 Wants=NetworkManager.service
 

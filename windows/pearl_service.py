@@ -661,7 +661,7 @@ def render_local_neon_html(s):
     pause_label = "RESUME MINING" if s.get("mining_paused") else "PAUSE MINING"
     next_mode = "neon" if mode == "matrix" else "matrix"
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="5">
-<title>{e(s.get('rig_name') or '3DBRICK')} - PearlOS for Windows</title>
+<title>{e(s.get('rig_name') or '3DBRICK')} - VaporwaveOS for Windows</title>
 <style>
 body{{margin:0;background:{bg};color:#f4eaff;font-family:Consolas,"Courier New",monospace;padding:20px}}
 main{{max-width:960px;margin:0 auto}}
@@ -677,7 +677,7 @@ button{{background:transparent;color:{accent};border:1px solid {accent};padding:
 button:hover{{background:{accent}22}}
 </style></head><body><main>
 <div class="panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-  <div><h1>PEARLOS FOR WINDOWS // {e(s.get('rig_name') or '3DBRICK')}</h1>
+  <div><h1>VAPORWAVEOS FOR WINDOWS // {e(s.get('rig_name') or '3DBRICK')}</h1>
   <div style="opacity:.75;margin-top:4px">{e(s.get('pearlos_version') or VERSION)} &middot; {e(s.get('pool') or '')} &middot; {e(s.get('wallet') or '')}</div></div>
   {badge}
 </div>

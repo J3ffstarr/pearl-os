@@ -252,7 +252,7 @@ def render(ping_cache, frame):
     bx = Box(W, T, frame)
 
     worker = c.get("WORKER_NAME") or socket.gethostname()
-    bx.top(f"▓▒░ PEARLOS ░▒▓  {theme_name}")
+    bx.top(f"▓▒░ VAPORWAVEOS ░▒▓  {theme_name}")
     if os.path.exists("/var/lib/pearlos/wallet-alert"):
         blink = tc(T["bad"]) if frame % 2 == 0 else tc(T["warn"])
         bx.row(f"  {blink}{B}!!! WALLET CHANGED !!!  check WALLET in pearl.conf - if you did not change it, stop the rig{R}")
@@ -418,7 +418,7 @@ def fan_label(info):
 
 # ======================= display mode: neon | matrix =======================
 # The mode comes from /var/lib/pearlos/display-mode (written by POST /api/display),
-# else DISPLAY_MODE= in pearl.conf, else "neon". The file is checked every frame,
+# else DISPLAY_MODE= in pearl.conf, else "slideshow". The file is checked every frame,
 # so a change from the dashboard shows up within a fraction of a second and the
 # miner is never touched. pearl.conf is NOT written by the API on purpose: the
 # watchdog restarts the miner whenever pearl.conf changes.
@@ -439,7 +439,7 @@ def display_mode(conf_mode=None):
             return m
     except Exception:
         pass
-    return _norm_mode(conf_mode) or "neon"
+    return _norm_mode(conf_mode) or "slideshow"
 
 _CONF_CACHE = {"t": 0.0, "d": {}}
 def conf_cached(max_age=10.0):
@@ -631,7 +631,7 @@ def matrix_box(stats, cols, rows, frame):
     BG = "\033[48;2;0;10;0m"
     W = min(cols - 2, 46)
     lines = []  # list of list of (text, color)
-    name = str(stats.get("name") or "PearlOS")[:W - 4]
+    name = str(stats.get("name") or "VaporwaveOS")[:W - 4]
     lines.append([(name, GB)])
     lines.append([("HASHRATE  ", DIM), (fmt_hash(stats.get("total")), GB)])
     if stats.get("connected"):
@@ -874,7 +874,7 @@ def main():
                     try:
                         stats["d"] = collect_stats()
                     except Exception as e:
-                        stats["d"] = {"name": "PearlOS", "total": None, "connected": False, "miner": False, "temps": []}
+                        stats["d"] = {"name": "VaporwaveOS", "total": None, "connected": False, "miner": False, "temps": []}
                     stats["t"] = time.time()
                     _WAKE["v"] = False
                 rain_anim.step()
@@ -896,7 +896,7 @@ def main():
             try:
                 out = render(ping_cache, frame)
             except Exception as e:
-                out = f"\033[H PearlOS display error: {e}\n"
+                out = f"\033[H VaporwaveOS display error: {e}\n"
             sys.stdout.write(out); sys.stdout.flush()
             frame += 1
             if once:

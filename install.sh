@@ -107,4 +107,4 @@ backend = systemd
 enabled = true
 EOF
 chmod 0755 "$(R /usr/local/sbin/pearl-security.sh)"
-echo "PearlOS install complete. Config: /etc/pearl/pearl.conf (or pearl.conf on the PEARLOS partition)."
+echo "VaporwaveOS install complete. Config: /etc/pearl/pearl.conf (or pearl.conf on the PEARLOS partition)."

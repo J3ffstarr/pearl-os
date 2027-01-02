@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS dashboard reporter (pushes stats, runs queued dashboard commands)
+Description=VaporwaveOS dashboard reporter (pushes stats, runs queued dashboard commands)
 After=network-online.target pearl-status.service
 Wants=network-online.target
 

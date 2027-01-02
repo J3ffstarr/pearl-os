@@ -91,8 +91,13 @@ class ScreenTests(unittest.TestCase):
     rt.mode="neon"
     rt.draw()
     t=text(types.SimpleNamespace(g=out.prev))
-    self.assertIn("neon screen",t)
+    self.assertIn("VAPORWAVEOS",t)
+    self.assertIn("LIVE HASHRATE",t)
     self.assertIn("BS-4",t)
+    cfg["THEME"]="CYBERGREEN"
+    rt.draw()
+    self.assertIn("neon screen",text(types.SimpleNamespace(g=out.prev)))
+    cfg.pop("THEME")
     rt.mode="matrix";rt.draw()
     self.assertEqual(rt.stats["power"],399)
     rt.close()

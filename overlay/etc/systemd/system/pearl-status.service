@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS web status page
+Description=VaporwaveOS web status page
 After=network.target pearl-boot.service
 
 [Service]

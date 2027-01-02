@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS keep itself first in the UEFI boot order
+Description=VaporwaveOS keep itself first in the UEFI boot order
 After=multi-user.target
 ConditionPathExists=/sys/firmware/efi/efivars
 

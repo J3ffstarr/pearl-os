@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS console status display on tty1
+Description=VaporwaveOS console status display on tty1
 After=pearl-boot.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service

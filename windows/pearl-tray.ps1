@@ -89,7 +89,7 @@ function New-StatusIcon([System.Drawing.Color]$color) {
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.Clear([System.Drawing.Color]::Transparent)
     $brush = New-Object System.Drawing.SolidBrush $color
-    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 2
+    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(1, 229, 255)), 2
     $g.FillEllipse($brush, 3, 3, 26, 26)
     $g.DrawEllipse($pen, 3, 3, 26, 26)
     $font = New-Object System.Drawing.Font("Arial", 15, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
@@ -97,7 +97,7 @@ function New-StatusIcon([System.Drawing.Color]$color) {
     $format.Alignment = [System.Drawing.StringAlignment]::Center
     $format.LineAlignment = [System.Drawing.StringAlignment]::Center
     $rect = New-Object System.Drawing.RectangleF 2, 2, 28, 28
-    $g.DrawString("P", $font, [System.Drawing.Brushes]::Black, $rect, $format)
+    $g.DrawString("V", $font, [System.Drawing.Brushes]::Black, $rect, $format)
     $handle = $bmp.GetHicon()
     $temp = [System.Drawing.Icon]::FromHandle($handle)
     $result = $temp.Clone()
@@ -120,7 +120,7 @@ foreach ($key in @($colors.Keys)) { $icons[$key] = New-StatusIcon $colors[$key] 
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $icons["offline"]
-$tray.Text = "PearlOS for Windows (3DBRICK)"
+$tray.Text = "VaporwaveOS for Windows (3DBRICK)"
 $tray.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 
@@ -129,7 +129,7 @@ $notificationsReady = $false
 try {
     $key = "HKCU:\Software\Classes\AppUserModelId\$appId"
     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
-    Set-ItemProperty -Path $key -Name DisplayName -Value "PearlOS for Windows"
+    Set-ItemProperty -Path $key -Name DisplayName -Value "VaporwaveOS for Windows"
     [PearlNative]::SetCurrentProcessExplicitAppUserModelID($appId) | Out-Null
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
@@ -152,7 +152,7 @@ function Show-PearlToast([string]$title, [string]$message) {
     }
 }
 
-$miStatus = $menu.Items.Add("PearlOS: connecting...")
+$miStatus = $menu.Items.Add("VaporwaveOS: connecting...")
 $miStatus.Enabled = $false
 $menu.Items.Add("-") | Out-Null
 
@@ -167,7 +167,7 @@ $miConsole = $menu.Items.Add("Open Neon Console")
 $miConsole.Add_Click($openConsole)
 $miWeb = $menu.Items.Add("Open Local Neon Web UI")
 $miWeb.Add_Click({ Start-Process "http://127.0.0.1:8080" })
-$miDash = $menu.Items.Add("Open Pearl Rigs Dashboard")
+$miDash = $menu.Items.Add("Open VaporwaveOS Dashboard")
 $miDash.Add_Click({ Start-Process "https://pearl-rigs-jeff.netlify.app" })
 $menu.Items.Add("-") | Out-Null
 
@@ -211,7 +211,7 @@ function Send-PearlCommand([string]$path, [hashtable]$body, [switch]$Authenticat
             }
         } catch {}
         Write-TrayLog "command $path failed: $message"
-        Show-PearlToast "PearlOS command failed" $message
+        Show-PearlToast "VaporwaveOS command failed" $message
         return $null
     }
 }
@@ -245,7 +245,7 @@ $miResume.Add_Click({
 $menu.Items.Add("-") | Out-Null
 
 $widget = New-Object System.Windows.Forms.Form
-$widget.Text = "PearlOS hashrate"
+$widget.Text = "VaporwaveOS hashrate"
 $widget.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
 $widget.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
 $widget.Size = New-Object System.Drawing.Size 230, 76
@@ -410,17 +410,17 @@ function Update-PearlStatus {
             if ($watchdog -and $watchdog.stopped) {
                 $safetyId = if ($watchdog.last_event) { [string]$watchdog.last_event.id } else { [string]$watchdog.reason }
                 if ($script:safetyNotified -ne $safetyId) {
-                    Show-PearlToast "PearlOS: mining stopped for GPU safety" ([string]$watchdog.message)
+                    Show-PearlToast "VaporwaveOS: mining stopped for GPU safety" ([string]$watchdog.message)
                     $script:safetyNotified = $safetyId
                 }
             }
             if ($script:pendingCount -ge $needed -and $script:notified -ne $next) {
                 switch ($next) {
-                    "mining" { Show-PearlToast "PearlOS: mining started" ("3DBRICK is mining at $rateText, {0:N0} W." -f $power) }
-                    "ai" { Show-PearlToast "PearlOS: mining paused for AI" $(if ($reason) { $reason } else { "The GPU is now available to local AI." }) }
+                    "mining" { Show-PearlToast "VaporwaveOS: mining started" ("3DBRICK is mining at $rateText, {0:N0} W." -f $power) }
+                    "ai" { Show-PearlToast "VaporwaveOS: mining paused for AI" $(if ($reason) { $reason } else { "The GPU is now available to local AI." }) }
                     "safety" { }
-                    "paused" { Show-PearlToast "PearlOS: mining stopped" $(if ($reason) { "Mining paused: $reason" } else { "Mining was paused." }) }
-                    "stopped" { Show-PearlToast "PearlOS: mining stopped" "3DBRICK is no longer mining." }
+                    "paused" { Show-PearlToast "VaporwaveOS: mining stopped" $(if ($reason) { "Mining paused: $reason" } else { "Mining was paused." }) }
+                    "stopped" { Show-PearlToast "VaporwaveOS: mining stopped" "3DBRICK is no longer mining." }
                 }
                 $script:notified = $next
             }
@@ -429,7 +429,7 @@ function Update-PearlStatus {
         $next = "offline"
         $iconState = "offline"
         $rateText = "-- TH/s"
-        $detail = "PearlOS agent unavailable"
+        $detail = "VaporwaveOS agent unavailable"
         $script:pending = "offline"
         $script:pendingCount = 0
     } finally {
@@ -440,7 +440,7 @@ function Update-PearlStatus {
         $script:state = $next
     }
     $tray.Icon = $icons[$iconState]
-    $tip = "PearlOS: $rateText - $detail"
+    $tip = "VaporwaveOS: $rateText - $detail"
     if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
     $tray.Text = $tip
     $miStatus.Text = "$rateText - $detail"

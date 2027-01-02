@@ -194,7 +194,7 @@ def page(d):
         badge = "<span class='badge bad'><i></i>POOL: DISCONNECTED / RECONNECTING</span>"
     vars_ = ";".join(f"--{k}:{v}" for k, v in T.items())
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(d['hostname'])} - PearlOS</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(d['hostname'])} - VaporwaveOS</title>
 <style>
 :root{{{vars_}}}
 *{{box-sizing:border-box}}
@@ -231,7 +231,7 @@ a{{color:var(--accent)}}
 <canvas id="rain"></canvas>
 <main>
 {"<div class='panel alert'>&#9888; WALLET CHANGED - check WALLET in pearl.conf. If you did not change it, stop the rig and investigate.</div>" if d.get("wallet_changed") else ""}
-<div class="panel"><h1>PEARLOS <small>// {e(theme)}</small></h1>
+<div class="panel"><h1>VAPORWAVEOS <small>// {e(theme)}</small></h1>
 <div class="muted">wallet {e(str(d.get("wallet") or ""))}</div><div class="muted">rig <b style="color:var(--accent)">{e(str(d['worker']))}</b> &nbsp; host {e(d['hostname'])} &nbsp; uptime {d['uptime']} &nbsp; {e(d['time'])}</div></div>
 <div class="grid">
  <div class="panel"><div class="muted">TOTAL HASHRATE</div><div class="big">{fmt_hash(total)}</div><div class="muted">{power:.0f} W GPU total</div>
@@ -483,8 +483,8 @@ def display_mode():
     except Exception:
         pass
     c, _ = conf()
-    m = (c.get("DISPLAY_MODE") or "neon").strip().lower()
-    return m if m in DISPLAY_MODES else "neon"
+    m = (c.get("DISPLAY_MODE") or "slideshow").strip().lower()
+    return m if m in DISPLAY_MODES else "slideshow"
 
 def set_display_mode(mode):
     mode = str(mode or "").strip().lower()

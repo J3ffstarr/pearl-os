@@ -88,4 +88,7 @@ for svc in pearl-netwatch.service pearl-report.service pearl-bootorder.service; 
 done
 # Write redacted diagnostics to PEARLOS FAT partition (non-blocking)
 (/usr/local/sbin/pearl-diag.sh >/dev/null 2>&1 || true) &
+if [ -f /usr/local/sbin/pearl-branding.py ]; then
+  (timeout 30 python3 /usr/local/sbin/pearl-branding.py || true) &
+fi
 exit 0

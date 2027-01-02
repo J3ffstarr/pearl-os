@@ -1,5 +1,5 @@
 [Unit]
-Description=PearlOS smart fan control
+Description=VaporwaveOS smart fan control
 After=pearl-boot.service
 Wants=pearl-boot.service
 

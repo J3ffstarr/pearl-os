@@ -127,6 +127,9 @@ say "installed $COUNT files (backup of previous files: $BACKUP)"
 [ -n "$RTAG" ] && echo "$RTAG" > /etc/pearl/version
 chmod 0755 /usr/local/sbin/pearl-* 2>/dev/null || true
 
+if [ -f /usr/local/sbin/pearl-branding.py ]; then
+  timeout 30 python3 /usr/local/sbin/pearl-branding.py || say "warning: branding update did not complete"
+fi
 systemctl daemon-reload || true
 for svc in pearl-fan.service pearl-safety.service pearl-report.service pearl-netwatch.service; do
   if [ -f "/etc/systemd/system/$svc" ]; then
@@ -140,4 +143,4 @@ if [ -f /etc/systemd/system/pearl-report.service ]; then
 fi
 systemctl restart pearl-status.service || say "warning: could not restart pearl-status"
 systemctl restart pearl-display.service || say "warning: could not restart pearl-display"
-say "done: PearlOS ${RTAG:-updated} (verified signature). Miner was not restarted."
+say "done: VaporwaveOS ${RTAG:-updated} (verified signature). Miner was not restarted."

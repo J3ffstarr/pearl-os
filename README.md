@@ -248,7 +248,7 @@ pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and set
   version from its official GitHub release, verify SHA-256 (or record hash on first download with a warning if upstream
   publishes no checksum), keep versions side-by-side under /opt/pearl/srbminer/, switch active version, or revert.
 
-## Screen previews (not yet shipped)
+## Screen modes and Matrix colors (v2027.01.02-linux3)
 - DISPLAY_MODE=neon|matrix|retro|clock|graph|slideshow.
 - MATRIX_COLOR=green|red|blue; DISPLAY_SLIDESHOW_MODES=matrix,retro,clock,graph; DISPLAY_SLIDESHOW_SECONDS=15.
 - POST /api/display accepts {"mode":"matrix","matrix_color":"blue"}; either field may be sent alone.
@@ -257,5 +257,6 @@ pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and set
 - On tty1 the display uses /dev/fb0 for truecolor and an embedded katakana font, falling back to the text console.
   DISPLAY_BACKEND=auto|framebuffer|terminal; DISPLAY_FPS controls Matrix (default 4, range 1-8).
 - Tests: python3 sim/test_display_screens.py and python3 sim/test_display_screens.py --benchmark.
-- Dashboard controls remain staged until the screens are approved:
+- Saved display choices and explicit DISPLAY_MODE settings are preserved. If neither exists, the display starts in slideshow mode.
+- To prepare dashboard selectors:
   python3 sim/prepare-display-dashboard.py (add --apply when ready).

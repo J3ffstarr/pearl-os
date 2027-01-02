@@ -1,0 +1,8 @@
+
+  VAPORWAVEOS  //  Welcome
+  Free SRBMiner pearlhash mining OS
+
+  Mining Pearl (PRL)  |  Run pearl-info for rig status
+  Config: /etc/pearl/pearl.conf
+  Miner service: pearl-miner    Logs: /var/log/pearl/srbminer.log
+

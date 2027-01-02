@@ -1,7 +1,7 @@
 [Unit]
 DefaultDependencies=no
 After=local-fs.target
-Description=PearlOS generate unique SSH host keys on first boot
+Description=VaporwaveOS generate unique SSH host keys on first boot
 Before=ssh.service ssh.socket
 ConditionPathExistsGlob=!/etc/ssh/ssh_host_*_key
 
