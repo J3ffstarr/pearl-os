@@ -831,11 +831,27 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/miner/start", "/api/miner/stop", "/api/os/switch", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version", "/api/tune"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/miner/start", "/api/miner/stop", "/api/os/switch", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version", "/api/tune", "/api/screen-stream"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
             return self._json(code, {"error": msg})
+        if path == "/api/screen-stream":
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                if n < 0 or n > 4096:
+                    raise ValueError()
+                body = json.loads(self.rfile.read(n).decode() or "{}")
+                if not isinstance(body, dict):
+                    raise ValueError()
+                from importlib.machinery import SourceFileLoader
+                m = SourceFileLoader("pearl_screen_view_status", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-screen-view.py")).load_module()
+                code, res = m.control(body)
+                return self._json(code, res)
+            except (ValueError, UnicodeError):
+                return self._json(400, {"error": "invalid JSON"})
+            except OSError:
+                return self._json(500, {"error": "screen mirror unavailable"})
         if path == "/api/safety/ack":
             rev = SAFETY.ack_revert() if SAFETY else None
             return self._json(200, {"ok": True, "last_revert": rev})

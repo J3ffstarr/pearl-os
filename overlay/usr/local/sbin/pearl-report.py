@@ -20,6 +20,7 @@ ALLOWED = {
     ("POST", "/api/fan"): 15, ("POST", "/api/update"): 20, ("POST", "/api/sheet"): 30,
     ("POST", "/api/miner/version"): 180, ("POST", "/api/tune"): 30, ("POST", "/api/safety/ack"): 15, ("POST", "/api/safety/revert"): 30,
 }
+ALLOWED[("POST", "/api/screen-stream")] = 10
 SHARED_REV_FILE = "/var/lib/pearlos/shared-config-rev.json"
 UA = "pearl-report/1.0"
 
@@ -381,6 +382,7 @@ class Reporter:
         d["events"] = events
         d["hostname"] = socket.gethostname()
         d["os"] = "pearlos-linux"
+        d["screen_view"] = 1
         return d
 
     def sync_shared_config(self, c, sc):
@@ -468,6 +470,15 @@ class Reporter:
             raise PermissionError("dashboard rejected this rig's token (re-link with pearl-link)")
         if st != 200:
             raise RuntimeError(f"ingest HTTP {st}")
+        self.screen_conf = c
+        self.screen_base = base
+        if getattr(self, "screen_enabled", False) and not getattr(self, "screen_thread", None):
+            try:
+                from importlib.machinery import SourceFileLoader
+                m = SourceFileLoader("pearl_screen_view_report", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-screen-view.py")).load_module()
+                self.screen_thread = m.start(self)
+            except Exception as e:
+                log("screen view unavailable:", type(e).__name__)
         if isinstance(resp, dict) and isinstance(resp.get("shared_config"), dict):
             self.sync_shared_config(c, resp["shared_config"])
         st, resp = http(base + "/api/commands", headers=auth, timeout=20)
@@ -506,4 +517,6 @@ class Reporter:
 
 if __name__ == "__main__":
     fix_clock()
-    Reporter().loop()
+    reporter = Reporter()
+    reporter.screen_enabled = True
+    reporter.loop()

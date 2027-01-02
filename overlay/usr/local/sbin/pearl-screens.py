@@ -1174,6 +1174,8 @@ class Terminal:
                 pass
 
 
+_MIRROR_REQUEST=os.path.join(os.environ.get("PEARL_SCREEN_VIEW_DIR","/run/pearlos-screen-view"),"request.json")
+
 class Runtime:
     def __init__(self, display):
         self.d=display
@@ -1350,6 +1352,44 @@ class Runtime:
         except Exception as e:
             print("[pearl-display] boot splash unavailable:",type(e).__name__,file=sys.stderr)
 
+    def mirror_tick(self):
+        # One inexpensive filesystem check while no remote viewer is open.
+        if not os.path.exists(_MIRROR_REQUEST):
+            return
+        try:
+            m=self.__dict__.get("_mirror")
+            if m is None:
+                m=load_module(os.path.join(os.path.dirname(os.path.abspath(__file__)),"pearl-screen-view.py"),"pearl_screen_view")
+                self._mirror=m
+            req=m.active_request()
+            c=self.__dict__.get("_mirror_canvas")
+            if not req or c is None:
+                return
+            now=time.monotonic()
+            session=req["session"]
+            if session==self.__dict__.get("_mirror_session") and now-self.__dict__.get("_mirror_at",0)<m.INTERVAL-.05:
+                return
+            cfg=self.d.conf_cached(30.0)
+            secrets=m.secret_values(cfg,[self.stats.get("password")])
+            screen=None
+            if isinstance(self.output,Framebuffer):
+                screen={"w":self.output.width,"h":self.output.height}
+            data=m.encode(c.w,c.h,c.g,self.mode,matrix_color(cfg),secrets=secrets,screen=screen)
+            m.write_json(m.FRAME,{"session":session,"at":time.time(),"data":data})
+            self._mirror_session=session
+            self._mirror_at=now
+            current=m.active_request()
+            if not current or current.get("session")!=session:
+                m.cleanup(session)
+        except Exception as e:
+            # A mirror failure must never interrupt the physical display.
+            if not self.__dict__.get("_mirror_warned"):
+                print("[pearl-display] screen mirror:",type(e).__name__,file=sys.stderr)
+                self._mirror_warned=True
+
+    def close_mirror(self):
+        self._mirror_canvas=None
+
     def draw(self,ping_cache=None):
         d=self.d
         self.open_output()
@@ -1389,6 +1429,8 @@ class Runtime:
             print("[pearl-display] switching to terminal:",type(e).__name__,file=sys.stderr)
             self.close_output()
             self.fb_failed=True
+        self._mirror_canvas=c
+        self.mirror_tick()
         self.screens.frame+=1
         self.last_render=time.monotonic()
 

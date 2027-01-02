@@ -831,6 +831,7 @@ def main():
     try:
         while True:
             if not once and kb_f3_pressed():
+                runtime.close_mirror()
                 runtime.close_output()
                 open_wifi_ui()
                 runtime.invalidate()
@@ -860,10 +861,12 @@ def main():
                 end = time.monotonic() + max(0.0, interval - (time.monotonic() - t0))
                 while time.monotonic() < end:
                     if kb_wait(min(0.25, max(0.0, end - time.monotonic()))):
+                        runtime.close_mirror()
                         runtime.close_output()
                         open_wifi_ui()
                         runtime.invalidate()
                         break
+                    runtime.mirror_tick()
                     if (force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))) != mode:
                         break
                 continue
