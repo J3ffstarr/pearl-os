@@ -54,11 +54,15 @@ for ((i=0; i<N; i++)); do
     if nvidia-smi -i $i -pl "$v" >/dev/null 2>&1; then echo "GPU $i power limit ${v}W"; else echo "GPU $i power limit ${v}W FAILED"; fi
   fi
   v=$(nth "$LC" $i)
-  if [ -n "$v" ] && [ "$v" != 0 ]; then
+  if [ "$v" = 0 ]; then
+    if nvidia-smi -i $i -rgc >/dev/null 2>&1; then echo "GPU $i core unlocked"; else echo "GPU $i core unlock FAILED"; fi
+  elif [ -n "$v" ]; then
     if nvidia-smi -i $i -lgc "$v" >/dev/null 2>&1; then echo "GPU $i locked core ${v}MHz"; else echo "GPU $i lock core ${v} FAILED"; fi
   fi
   v=$(nth "$LM" $i)
-  if [ -n "$v" ] && [ "$v" != 0 ]; then
+  if [ "$v" = 0 ]; then
+    if nvidia-smi -i $i -rmc >/dev/null 2>&1; then echo "GPU $i memory unlocked"; else echo "GPU $i memory unlock FAILED"; fi
+  elif [ -n "$v" ]; then
     if nvidia-smi -i $i -lmc "$v" >/dev/null 2>&1; then echo "GPU $i locked mem ${v}MHz"; else echo "GPU $i lock mem ${v} FAILED"; fi
   fi
 done

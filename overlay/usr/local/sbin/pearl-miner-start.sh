@@ -78,11 +78,25 @@ if [ "$(cfg_default POOL_AUTO_BACKUPS yes)" != no ] && [[ "$POOL" == *luckypool.
   done
   add_backup "pearl-ca1.lproute.com:$PPORT"
 fi
+POOL_LIST="$POOL"
+TLS_LIST="$TLS"
+TLS_MIXED=0
 for b in "${BACKUPS[@]}"; do
   BTLS="$TLS"
   case "$b" in *tls://*|*ssl://*) BTLS=true; b="${b#*://}";; esac
-  ARGS+=(--pool "$b" --wallet "$WALLET" --worker "$WORKER" --password "$PASS" --tls "$BTLS")
+  POOL_LIST="$POOL_LIST,$b"
+  TLS_LIST="$TLS_LIST,$BTLS"
+  [ "$BTLS" = "$TLS" ] || TLS_MIXED=1
 done
+# SRBMiner 4.x treats each repeated --pool as another algorithm. Failover pools
+# for one algorithm must be a single comma-separated --pool list.
+if [ ${#BACKUPS[@]} -gt 0 ]; then
+  USE_TLS="$TLS"
+  [ "$TLS_MIXED" = 1 ] && USE_TLS="$TLS_LIST"
+  ARGS=(--disable-cpu --algorithm-gpu "$ALGO" --pool "$POOL_LIST" --wallet "$WALLET" --worker "$WORKER" --password "$PASS" --tls "$USE_TLS"
+        --api-enable --api-port 21550 --api-rig-name "$WORKER" --log-file /var/log/pearl/srbminer.log)
+fi
+
 [ ${#BACKUPS[@]} -gt 0 ] && ARGS+=(--give-up-limit "$(cfg_default POOL_GIVE_UP_LIMIT 3)" --main-pool-reconnect "$(cfg_default POOL_MAIN_RECONNECT 10)")
 [ ${#BACKUPS[@]} -gt 0 ] && log "failover pools: ${BACKUPS[*]}"
 

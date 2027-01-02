@@ -377,9 +377,15 @@ def apply_oc(body):
             if field == "lock_core_clock" and val > 0:
                 r = subprocess.run(["nvidia-smi", "-i", str(i), "-lgc", str(val)], capture_output=True, text=True)
                 results.append({"gpu": i, "lock_core_clock": val, "ok": r.returncode == 0})
+            elif field == "lock_core_clock" and val == 0:
+                r = subprocess.run(["nvidia-smi", "-i", str(i), "-rgc"], capture_output=True, text=True)
+                results.append({"gpu": i, "lock_core_clock": 0, "ok": r.returncode == 0})
             if field == "lock_mem_clock" and val > 0:
                 r = subprocess.run(["nvidia-smi", "-i", str(i), "-lmc", str(val)], capture_output=True, text=True)
                 results.append({"gpu": i, "lock_mem_clock": val, "ok": r.returncode == 0})
+            elif field == "lock_mem_clock" and val == 0:
+                r = subprocess.run(["nvidia-smi", "-i", str(i), "-rmc"], capture_output=True, text=True)
+                results.append({"gpu": i, "lock_mem_clock": 0, "ok": r.returncode == 0})
     for field, key in OC_KEYS.items():
         if any(field in g for g in gpus if isinstance(g, dict)):
             updates[key] = ",".join(lists[field])

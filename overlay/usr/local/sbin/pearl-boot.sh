@@ -32,6 +32,34 @@ if [ -n "$W" ]; then
 fi
 TZ_=$(cfg TIMEZONE); [ -n "$TZ_" ] && [ -f "/usr/share/zoneinfo/$TZ_" ] && ln -sf "/usr/share/zoneinfo/$TZ_" /etc/localtime
 
+# Windows keeps the hardware clock in local time. If Linux treats the RTC as UTC,
+# the displayed time is behind by the timezone offset.
+pearl_fix_clock() {
+  local tz
+  tz=$(cfg TIMEZONE)
+  [ -n "$tz" ] || tz=America/Edmonton
+  if [ -f "/usr/share/zoneinfo/$tz" ]; then
+    ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
+    echo "$tz" > /etc/timezone 2>/dev/null || true
+  fi
+  if command -v timedatectl >/dev/null 2>&1; then
+    timeout 10 timedatectl set-timezone "$tz" >/dev/null 2>&1 || true
+    timeout 10 timedatectl set-local-rtc 1 >/dev/null 2>&1 || true
+    timeout 10 timedatectl set-ntp true >/dev/null 2>&1 || true
+  fi
+  if [ -f /etc/adjtime ]; then
+    grep -qx UTC /etc/adjtime && sed -i 's/^UTC$/LOCAL/' /etc/adjtime
+  else
+    printf '0.0 0 0.0\n0\nLOCAL\n' > /etc/adjtime
+  fi
+  if command -v hwclock >/dev/null 2>&1; then
+    timeout 10 hwclock --localtime --hctosys >/dev/null 2>&1 || true
+  fi
+  timeout 10 systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+}
+pearl_fix_clock
+
+
 # ---- 3. optional extras (failures here never block Wi-Fi/password above) ----
 # Power button: short press = clean poweroff (also covers rigs updated from older images)
 if ! grep -qs '^HandlePowerKey=poweroff' /etc/systemd/logind.conf.d/pearl-power.conf; then

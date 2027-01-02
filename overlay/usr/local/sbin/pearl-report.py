@@ -98,6 +98,116 @@ def lan_ip():
         return None
 
 
+
+def fix_clock():
+    """Treat the RTC as local time, matching Windows, and keep the configured timezone."""
+    try:
+        c = conf()
+        tz = (c.get("TIMEZONE") or "America/Edmonton").strip() or "America/Edmonton"
+        zone = "/usr/share/zoneinfo/" + tz
+        if os.path.exists(zone):
+            try:
+                tmp = "/etc/localtime.pearl"
+                if os.path.lexists(tmp):
+                    os.remove(tmp)
+                os.symlink(zone, tmp)
+                os.replace(tmp, "/etc/localtime")
+            except OSError:
+                pass
+        for cmd in (
+            ["timedatectl", "set-timezone", tz],
+            ["timedatectl", "set-local-rtc", "1"],
+            ["timedatectl", "set-ntp", "true"],
+        ):
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=10)
+            except Exception:
+                pass
+        try:
+            adj = "/etc/adjtime"
+            if os.path.exists(adj):
+                lines = open(adj, encoding="utf-8", errors="replace").read().splitlines()
+                if len(lines) >= 3 and lines[2].strip() == "UTC":
+                    lines[2] = "LOCAL"
+                    open(adj, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+            else:
+                open(adj, "w", encoding="utf-8").write("0.0 0 0.0\n0\nLOCAL\n")
+        except OSError:
+            pass
+        try:
+            subprocess.run(["hwclock", "--localtime", "--hctosys"], capture_output=True, timeout=10)
+        except Exception:
+            pass
+        try:
+            subprocess.run(["systemctl", "enable", "--now", "systemd-timesyncd"], capture_output=True, timeout=10)
+        except Exception:
+            pass
+    except Exception as e:
+        log("clock fix failed:", e)
+
+
+def diag_events():
+    """Short redacted miner diagnostics for the dashboard event feed."""
+    import re
+    out = []
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    def add(kind, msg):
+        msg = re.sub(r"(?i)(wallet|password|token|secret)\s*[:=]\s*\S+", r"\1=[redacted]", str(msg))
+        out.append({"at": now, "time": stamp, "kind": kind, "msg": msg[:280]})
+
+    try:
+        active = subprocess.run(["systemctl", "is-active", "pearl-miner"], capture_output=True, text=True, timeout=5).stdout.strip()
+        nrest = subprocess.run(["systemctl", "show", "-p", "NRestarts", "--value", "pearl-miner"], capture_output=True, text=True, timeout=5).stdout.strip()
+        add("diag", "pearl-miner %s, restarts %s" % (active or "unknown", nrest or "?"))
+    except Exception as e:
+        add("diag", "miner service query failed: %s" % e)
+    args = ""
+    for path in ("/var/lib/pearlos/miner-args", "/run/pearl/miner-args"):
+        try:
+            args = open(path, encoding="utf-8", errors="replace").read().strip()
+            if args:
+                break
+        except Exception:
+            pass
+    if args:
+        safe = re.sub(r"--wallet\s+\S+", "--wallet [redacted]", args)
+        add("diag", "miner args: --pool count %d; %s" % (safe.count("--pool"), safe[:220]))
+    else:
+        add("diag", "miner args file not found")
+    for path in ("/var/log/pearl/srbminer.log", "/var/log/pearl/pearl.log"):
+        try:
+            lines = [x.strip() for x in open(path, encoding="utf-8", errors="replace").read().splitlines() if x.strip()]
+            if lines:
+                add("diag", path.rsplit("/", 1)[-1] + ": " + " | ".join(lines[-4:])[-260:])
+        except Exception:
+            pass
+    try:
+        j = subprocess.run(["journalctl", "-u", "pearl-miner", "-n", "8", "--no-pager", "-o", "cat"],
+                           capture_output=True, text=True, timeout=8).stdout
+        lines = [x.strip() for x in j.splitlines() if x.strip()]
+        if lines:
+            add("diag", "journal pearl-miner: " + " | ".join(lines[-4:])[-260:])
+    except Exception:
+        pass
+    try:
+        smi = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,pstate,clocks.gr,power.draw,power.limit",
+                              "--format=csv,noheader"], capture_output=True, text=True, timeout=6)
+        text = (smi.stdout or smi.stderr or "").strip().replace("\n", "; ")
+        add("diag", "nvidia-smi: " + (text[:220] or ("exit %s" % smi.returncode)))
+    except Exception as e:
+        add("diag", "nvidia-smi failed: %s" % e)
+    try:
+        td = subprocess.run(["timedatectl", "show", "-p", "Timezone", "-p", "LocalRTC", "-p", "NTPSynchronized"],
+                            capture_output=True, text=True, timeout=5).stdout.strip().replace("\n", " ")
+        add("diag", "clock: " + time.strftime("%Y-%m-%d %H:%M:%S %Z") + " " + td)
+    except Exception:
+        add("diag", "clock: " + time.strftime("%Y-%m-%d %H:%M:%S %Z"))
+    return out
+
+
+
 class Reporter:
     def __init__(self):
         self.base = None
@@ -133,7 +243,7 @@ class Reporter:
         if st != 200 or not isinstance(d, dict):
             d = {"rig": c.get("WORKER_NAME") or socket.gethostname(), "miner_service": "unknown", "stats_error": f"local status HTTP {st}"}
         d["lan_ip"] = lan_ip()
-        d["events"] = recent_events()
+        d["events"] = (recent_events() + diag_events())[-40:]
         d["hostname"] = socket.gethostname()
         d["os"] = "pearlos-linux"
         return d
@@ -259,4 +369,5 @@ class Reporter:
 
 
 if __name__ == "__main__":
+    fix_clock()
     Reporter().loop()
