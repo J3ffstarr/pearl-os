@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.request
 
-from pearl_common import app_dir, data_dir, load_json, log_event
+from pearl_common import app_dir, data_dir, load_json, log_event, state_dir
 from pearl_gpu import query_os_processes
 
 TASK = "StrataGlimmerServe"
@@ -194,14 +194,115 @@ def list_strata(port):
     return select_strata_processes(data, port)
 
 
-def task(*args, check=True):
-    if args[0] == "run":
-        return run(["schtasks", "/Run", "/TN", TASK], check=check)
-    if args[0] == "end":
-        return run(["schtasks", "/End", "/TN", TASK], check=check)
-    if args[0] in ("enable", "disable"):
-        return run(["schtasks", "/" + "Change", "/TN", TASK, "/" + args[0].upper()], check=check)
-    raise ValueError(args)
+PREFIX = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "
+COM = (
+    PREFIX
+    + "$svc=New-Object -ComObject Schedule.Service; $svc.Connect(); "
+    + "$folder=$svc.GetFolder([string][char]92); "
+    + f"$t=$folder.GetTask('{TASK}'); "
+)
+
+
+def mining_flag_path():
+    return os.path.join(state_dir(), "mining.flag")
+
+
+def write_mining_flag(active):
+    path = mining_flag_path()
+    if active:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("mine\n")
+    else:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def account_name():
+    try:
+        if os.name == "nt":
+            import ctypes
+            size = ctypes.c_ulong(256)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if ctypes.windll.advapi32.GetUserNameW(buf, ctypes.byref(size)):
+                return buf.value
+    except Exception:
+        pass
+    return os.environ.get("USERNAME") or "unknown"
+
+
+def error_text(e):
+    return " ".join(str(e).split())[:220]
+
+
+def task(action, check=True):
+    """Control the existing task without changing its XOpla principal."""
+    if action == "disable":
+        raise ValueError("StrataGlimmerServe must remain enabled; use the mining flag")
+    if action == "enable":
+        script = COM + (
+            "if(-not $t.Enabled){$t.Enabled=$true}; "
+            "if(-not $t.Enabled){throw 'StrataGlimmerServe is still disabled'}"
+        )
+    elif action == "run":
+        script = COM + (
+            "if(-not $t.Enabled){$t.Enabled=$true}; "
+            "if(-not $t.Enabled){throw 'StrataGlimmerServe is still disabled'}; "
+            "$null=$t.Run($null)"
+        )
+    elif action == "end":
+        script = COM + "$t.Stop(0)"
+    elif action == "fallback":
+        script = PREFIX + (
+            f"$name='{TASK}'; $path=[string][char]92; "
+            "$t=Get-ScheduledTask -TaskName $name -TaskPath $path -ErrorAction Stop; "
+            "if([string]$t.State -eq 'Disabled'){"
+            "Enable-ScheduledTask -TaskName $name -TaskPath $path -ErrorAction Stop | Out-Null}; "
+            f"Start-ScheduledTask -TaskName '{TASK}' -TaskPath $path -ErrorAction Stop | Out-Null"
+        )
+    elif action == "fallback-enable":
+        script = PREFIX + (
+            f"$name='{TASK}'; $path=[string][char]92; "
+            "$t=Get-ScheduledTask -TaskName $name -TaskPath $path -ErrorAction Stop; "
+            "if([string]$t.State -eq 'Disabled'){"
+            "Enable-ScheduledTask -TaskName $name -TaskPath $path -ErrorAction Stop | Out-Null}"
+        )
+    elif action == "user-fallback":
+        # Last resort: use a separate on-demand task with the original action and
+        # the original user principal, so Strata still starts in XOpla's profile.
+        script = COM + r"""
+$def=$svc.NewTask(0)
+$def.RegistrationInfo.Description='PearlOS fallback launcher for Strata; runs as the Strata task owner.'
+$src=$t.Definition
+$action=$def.Actions.Create(0)
+$action.Path=$src.Actions.Item(1).Path
+$action.Arguments=$src.Actions.Item(1).Arguments
+$action.WorkingDirectory=$src.Actions.Item(1).WorkingDirectory
+$user=[string]$src.Principal.UserId
+$def.Principal.UserId=$user
+$def.Principal.LogonType=2
+$def.Principal.RunLevel=0
+$def.Settings.Enabled=$true
+$def.Settings.DisallowStartIfOnBatteries=$false
+$def.Settings.StopIfGoingOnBatteries=$false
+$def.Settings.ExecutionTimeLimit='PT10M'
+$def.Settings.MultipleInstances=2
+$fallback=$folder.RegisterTaskDefinition('PearlOSStrataFallback',$def,6,$user,$null,2,$null)
+$null=$fallback.Run($null)
+"""
+    else:
+        raise ValueError(action)
+    try:
+        out = powershell(script, timeout=30)
+        if out and out.strip():
+            log_event("handoff", f"{TASK} {action}: {' '.join(out.split())[:200]}")
+        return out
+    except Exception as e:
+        if check:
+            raise RuntimeError(f"Task Scheduler {action} {TASK}: {error_text(e)}") from e
+        log_event("handoff-err", f"Task Scheduler {action} {TASK}: {error_text(e)}")
+        return None
 
 
 class Handoff:
@@ -216,6 +317,10 @@ class Handoff:
         with self.a.lock:
             self.a.rt["handoff_mode"] = mode
         self.a.save_runtime()
+        try:
+            write_mining_flag(mode == "mine")
+        except OSError as e:
+            log_event("handoff-err", f"could not update mining flag: {error_text(e)}")
 
     def status(self):
         a = self.a
@@ -224,6 +329,7 @@ class Handoff:
         return {
             "ok": True,
             "mode": self.mode(),
+            "mining_flag": self.mode() == "mine",
             "model_loaded": bool(serving or ai.get("active")),
             "model_serving": serving,
             "mining": a.miner.is_running(),
@@ -233,14 +339,66 @@ class Handoff:
             "non_miner_vram_mb": ai.get("non_miner_vram_mb"),
         }
 
+    def restore_task(self, start=False):
+        """Enable a task left disabled by older releases; optionally start it."""
+        primary = "run" if start else "enable"
+        try:
+            task(primary)
+            log_event("handoff", f"ai: Task Scheduler COM {primary} succeeded for {TASK} as {account_name()}")
+            return True
+        except Exception as e:
+            log_event("handoff-err", f"{primary} failed for {TASK} as {account_name()}: {error_text(e)}")
+
+        fallback = "fallback" if start else "fallback-enable"
+        name = "Start-ScheduledTask" if start else "Enable-ScheduledTask"
+        log_event("handoff", f"falling back to {name} for {TASK}")
+        try:
+            task(fallback)
+            log_event("handoff", f"fallback {name} succeeded for {TASK}")
+            return True
+        except Exception as e:
+            log_event("handoff-err", f"fallback {name} failed for {TASK}: {error_text(e)}")
+        return False
+
+    def start_user_fallback(self):
+        log_event("handoff", "falling back to separate PearlOSStrataFallback task under the Strata task owner's account")
+        try:
+            task("user-fallback")
+            log_event("handoff", "PearlOSStrataFallback started")
+            return True
+        except Exception as e:
+            log_event("handoff-err", f"PearlOSStrataFallback failed: {error_text(e)}")
+            return False
+
+    def migrate(self):
+        """Recover tasks disabled by win2 without stopping or starting the model."""
+        if os.name != "nt":
+            return
+        with self.lock:
+            mode = self.mode()
+            try:
+                write_mining_flag(mode == "mine")
+            except OSError as e:
+                log_event("handoff-err", f"could not update mining flag: {error_text(e)}")
+            if self.a.rt.get("handoff_mode"):
+                ok = self.restore_task(start=False)
+                if not ok:
+                    log_event("handoff-err", f"could not restore {TASK} at startup; ai will retry")
+
     def to_mine(self):
         a = self.a
         port = strata_port(a.conf())
-        # StrataGlimmerServe repeats every 3 minutes; disable it while mining so it
-        # cannot reload the model. The AI handoff enables it again.
-        task("disable")
+        previous = self.mode()
+        # Publish the mining flag before stopping Strata. The existing Strata
+        # watchdog already exits when /api/ai-handoff/status reports mode=mine.
+        with a.policy_lock:
+            a.handoff_transition = True
+            try:
+                self.set_mode("mine")
+            except Exception:
+                a.handoff_transition = False
+                raise
         try:
-            task("end", check=False)
             for attempt in range(3):
                 procs = list_strata(port)
                 if not procs:
@@ -268,35 +426,49 @@ class Handoff:
                     break
                 time.sleep(1)
         except Exception:
-            # If stopping failed, restore the Strata watchdog.
+            log_event("handoff-err", f"mine failed while stopping Strata; restoring AI mode (previous mode: {previous})")
+            with a.policy_lock:
+                self.set_mode("ai")
+                a.miner.set_paused(True, AI_REASON)
+                a.handoff_transition = False
+            if not self.restore_task(start=False):
+                log_event("handoff-err", f"{TASK} could not be re-enabled after failed mine; ai will retry")
             try:
-                task("enable")
-            except Exception:
-                pass
+                if not health(a.conf()) and not list_strata(port):
+                    if not self.restore_task(start=True):
+                        self.start_user_fallback()
+            except Exception as e:
+                log_event("handoff-err", f"could not recover Strata after failed mine: {error_text(e)}")
             raise
 
-        with a.policy_lock:
-            with a.lock:
-                a.rt.setdefault("gpu_sharing", {})["manual_pause"] = False
-            self.set_mode("mine")
-            a.miner.desired_running = True
-            from pearl_gpu import detect_ai_gpu_usage
-            ai = detect_ai_gpu_usage(a.conf(), miner_running=a.miner.is_running())
-            a.ai_status = ai
-            if ai["active"]:
-                a.ai_last_seen = time.time()
-                names = ", ".join(ai["summary"][:3]) or "local AI"
-                a.miner.set_paused(True, f"AI model loaded: {names}")
-            else:
-                a.ai_last_seen = 0
-                if not a.run_miner:
-                    a.miner.paused = False
-                    a.miner.pause_reason = ""
-                elif a.miner.paused:
-                    a.miner.set_paused(False)
-                elif not a.miner.is_running():
-                    a.miner.start()
-        log_event("handoff", "Strata stopped; handed GPU to mining")
+        try:
+            with a.policy_lock:
+                a.handoff_transition = False
+                with a.lock:
+                    a.rt.setdefault("gpu_sharing", {})["manual_pause"] = False
+                self.set_mode("mine")
+                a.miner.desired_running = True
+                if hasattr(a.miner, "reset_backoff"):
+                    a.miner.reset_backoff()
+                from pearl_gpu import detect_ai_gpu_usage
+                ai = detect_ai_gpu_usage(a.conf(), miner_running=a.miner.is_running())
+                a.ai_status = ai
+                if ai["active"]:
+                    a.ai_last_seen = time.time()
+                    names = ", ".join(ai["summary"][:3]) or "local AI"
+                    a.miner.set_paused(True, f"AI model loaded: {names}")
+                else:
+                    a.ai_last_seen = 0
+                    if not a.run_miner:
+                        a.miner.paused = False
+                        a.miner.pause_reason = ""
+                    elif a.miner.paused:
+                        a.miner.set_paused(False)
+                    elif not a.miner.is_running():
+                        a.miner.start()
+        finally:
+            a.handoff_transition = False
+        log_event("handoff", "Strata stopped; handed GPU to mining; StrataGlimmerServe was not disabled")
         st = self.status()
         if st["paused"] or not (st["mining"] or not a.run_miner):
             st["ok"] = False
@@ -306,6 +478,7 @@ class Handoff:
 
     def to_ai(self):
         a = self.a
+        port = strata_port(a.conf())
         with a.policy_lock:
             self.set_mode("ai")
             with a.miner.lock:
@@ -315,31 +488,81 @@ class Handoff:
                 a.miner.pause_reason = AI_REASON
         # Give the driver a moment to release the miner's memory.
         time.sleep(1)
-        task("enable")
-        if not health(a.conf()):
-            if not list_strata(strata_port(a.conf())):
-                task("run")
+
+        fallback_used = False
+        user_fallback_used = False
+        launch_requested = False
+
+        def user_fallback():
+            nonlocal user_fallback_used
+            if not user_fallback_used:
+                user_fallback_used = True
+                return self.start_user_fallback()
+            return False
+
+        if health(a.conf()):
+            # Still restore the repeating task if an older version disabled it.
+            if not self.restore_task(start=False):
+                log_event("handoff-err", f"Strata is serving, but {TASK} could not be confirmed enabled")
+        else:
+            loading = False
+            try:
+                loading = bool(list_strata(port))
+            except Exception as e:
+                log_event("handoff-err", f"ai: could not list Strata processes; starting task anyway: {error_text(e)}")
+            if loading:
+                log_event("handoff", "ai: Strata is already loading; waiting for it")
+                self.restore_task(start=False)
             else:
-                # Engine may already be loading; the scheduled task is idempotent.
-                task("run", check=False)
-        log_event("handoff", "miner stopped; handed GPU to AI")
+                launch_requested = True
+                if not self.restore_task(start=True):
+                    fallback_used = True
+                    user_fallback()
+
+        log_event("handoff", f"miner stopped; handed GPU to AI; waiting for port {port}")
         try:
             timeout = max(10, int(a.conf().get("STRATA_START_TIMEOUT_SECONDS") or 180))
         except ValueError:
             timeout = 180
-        deadline = time.time() + timeout
+        began = time.time()
+        deadline = began + timeout
+        checked_at = began
         while True:
             if health(a.conf()):
                 with a.policy_lock:
                     a._apply_gpu_sharing_policy()
+                log_event("handoff", f"ai: Strata is serving on port {port}")
                 st = self.status()
                 st["ready"] = True
                 return 200, st
-            if time.time() >= deadline:
+            now = time.time()
+            if now >= deadline:
                 st = self.status()
-                st.update({"ok": False, "ready": False,
-                           "error": f"Strata did not become ready on port {strata_port(a.conf())} within {timeout} seconds; mining remains paused"})
+                error = f"Strata did not become ready on port {port} within {timeout} seconds; mining remains paused"
+                log_event("handoff-err", "ai: " + error)
+                st.update({"ok": False, "ready": False, "error": error})
                 return 504, st
+
+            # If an accepted launch did not actually start Strata, try the fallback.
+            if now - checked_at >= 15:
+                checked_at = now
+                try:
+                    absent = not list_strata(port)
+                except Exception as e:
+                    absent = False
+                    log_event("handoff-err", f"ai: could not check Strata processes: {error_text(e)}")
+                if absent and not health(a.conf()):
+                    if not fallback_used:
+                        fallback_used = True
+                        log_event("handoff-err", f"ai: Strata has not started; falling back to Start-ScheduledTask {TASK}")
+                        try:
+                            task("fallback")
+                            log_event("handoff", f"fallback Start-ScheduledTask succeeded for {TASK}")
+                        except Exception as e:
+                            log_event("handoff-err", f"fallback Start-ScheduledTask failed for {TASK}: {error_text(e)}")
+                            user_fallback()
+                    elif not user_fallback_used:
+                        user_fallback()
             time.sleep(2)
 
     def request(self, action):

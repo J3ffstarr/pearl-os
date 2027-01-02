@@ -102,7 +102,8 @@ class PearlWindowsAgent:
         self.stop_event = threading.Event()
         self.policy_lock = threading.RLock()
         self.miner = MinerManager(self.conf, self.runtime_state)
-        self.miner.ai_hold_check = lambda: self.rt.get("handoff_mode") == "ai"
+        self.handoff_transition = False
+        self.miner.ai_hold_check = lambda: self.rt.get("handoff_mode") == "ai" or self.handoff_transition
         self.handoff = pearl_handoff.Handoff(self)
 
     def conf(self):
@@ -118,6 +119,8 @@ class PearlWindowsAgent:
 
     def _apply_gpu_sharing_policy(self):
         with self.policy_lock:
+            if getattr(self, "handoff_transition", False):
+                return
             if self.rt.get("handoff_mode") == "ai":
                 self.ai_status = detect_ai_gpu_usage(self.conf(), miner_running=self.miner.is_running())
                 self.miner.set_paused(True, pearl_handoff.AI_REASON)
@@ -276,6 +279,7 @@ class PearlWindowsAgent:
             return 400, {"error": f"command not allowed: {method} {path}"}
 
         if path == "/api/miner/start":
+            self.miner.reset_backoff()
             with self.lock:
                 self.rt.setdefault("gpu_sharing", {})["manual_pause"] = False
             self.save_runtime()
@@ -488,6 +492,8 @@ class PearlWindowsAgent:
         while not self.stop_event.is_set():
             try:
                 self._apply_gpu_sharing_policy()
+                with self.miner.lock:
+                    self.miner._record_exit()
                 if self.run_miner and self.miner.desired_running and not self.miner.paused and not self.miner.is_running():
                     self.miner.start()
             except Exception as e:
@@ -663,6 +669,13 @@ def main():
         except Exception as e:
             log_event("handoff-err", f"could not initialize {label}: {e}")
 
+    def migrate_handoff():
+        try:
+            agent.handoff.migrate()
+        except Exception as e:
+            log_event("handoff-err", f"could not restore Strata task at startup: {e}")
+
+    threading.Thread(target=migrate_handoff, daemon=True).start()
     threading.Thread(target=agent.supervisor_loop, daemon=True).start()
     threading.Thread(target=agent.reporter_loop, daemon=True).start()
     log_event("service", f"PearlOS Windows {VERSION} listening on 127.0.0.1:{port}")

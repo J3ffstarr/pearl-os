@@ -23,6 +23,7 @@ Stop-ScheduledTask -TaskName "PearlOSWindowsAgent"
 Stop-ScheduledTask -TaskName "PearlOSTray"
 Unregister-ScheduledTask -TaskName "PearlOSWindowsAgent" -Confirm:$false
 Unregister-ScheduledTask -TaskName "PearlOSTray" -Confirm:$false
+Unregister-ScheduledTask -TaskName "PearlOSStrataFallback" -Confirm:$false
 
 Get-Process -Name "SRBMiner-MULTI" | Stop-Process -Force
 Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*pearl_service.py*" -or $_.CommandLine -like "*pearl-tray.ps1*" } | ForEach-Object {
@@ -33,8 +34,8 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*pearl_serv
 try {
     $runtime = Get-Content (Join-Path $env:ProgramData 'PearlOS/state/runtime-state.json') -Raw -ErrorAction Stop | ConvertFrom-Json
     if ($runtime.handoff_mode -eq "mine") {
-        schtasks /Change /TN StrataGlimmerServe /ENABLE | Out-Null
-        schtasks /Run /TN StrataGlimmerServe | Out-Null
+        Enable-ScheduledTask -TaskName StrataGlimmerServe -ErrorAction SilentlyContinue | Out-Null
+        Start-ScheduledTask -TaskName StrataGlimmerServe -ErrorAction SilentlyContinue | Out-Null
     }
 } catch {}
 

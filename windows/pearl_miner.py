@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -179,6 +180,66 @@ class MinerManager:
         self.pause_reason = ""
         self.last_error = None
         self.version = SRBMINER_DEFAULT_VERSION
+        self.restart_failures = 0
+        self.retry_at = 0.0
+        self.exit_recorded = False
+
+    def reset_backoff(self):
+        with self.lock:
+            self._record_exit()
+            self.restart_failures = 0
+            self.retry_at = 0.0
+
+    def _backoff(self, reason):
+        self.restart_failures += 1
+        delay = min(300, 10 * (2 ** min(self.restart_failures - 1, 5)))
+        self.retry_at = time.time() + delay
+        self.last_error = f"{reason}; retrying in {delay} seconds"
+        log_event("miner-err", self.last_error)
+
+    def _record_exit(self):
+        p = self.proc
+        if p is None or self.exit_recorded:
+            return
+        code = p.poll()
+        if code is None:
+            return
+        self.exit_recorded = True
+        now = time.time()
+        runtime = max(0, now - self.started_at)
+        if runtime >= 120:
+            self.restart_failures = 0
+        detail = ""
+        for name in ("srbminer-console.log", "srbminer.log"):
+            try:
+                with open(os.path.join(log_dir(), name), "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    f.seek(max(0, size - 4096))
+                    lines = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()]
+                if lines:
+                    detail = " | ".join(lines[-3:])
+                    break
+            except OSError:
+                pass
+        # Avoid sending wallet or pool credentials to the dashboard event feed.
+        try:
+            c = self.get_conf()
+            sheet = self.get_state().get("sheet") or {}
+            secrets = [c.get("WALLET"), c.get("PASSWORD"), c.get("DASHBOARD_TOKEN")]
+            if isinstance(sheet, dict):
+                secrets += [sheet.get("wallet"), sheet.get("password")]
+            for value in secrets:
+                value = str(value or "")
+                if len(value) >= 4:
+                    detail = detail.replace(value, "[redacted]")
+        except Exception:
+            pass
+        detail = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", detail)
+        log_event("miner-err", f"SRBMiner exited unexpectedly pid={p.pid} code={code} after {int(runtime)}s")
+        if detail:
+            log_event("miner-err", "SRBMiner output: " + detail[-260:])
+        self._backoff(f"SRBMiner exited with code {code}")
 
     def is_running(self):
         with self.lock:
@@ -194,32 +255,68 @@ class MinerManager:
                 return False, f"mining paused: {self.pause_reason}"
             if self.is_running():
                 return True, "already running"
-            conf = self.get_conf()
-            st = self.get_state()
-            ver = str(st.get("miner_version") or conf.get("SRBMINER_VERSION") or SRBMINER_DEFAULT_VERSION)
-            self.version = ver
-            exe = ensure_srbminer(ver, conf.get("SRBMINER_MD5"))
-            gpus = query_gpus()
-            apply_oc(conf, st.get("oc"))
-            args = build_miner_args(conf, gpus=gpus, sheet=st.get("sheet"), oc_override=st.get("oc"))
-            env = dict(os.environ)
-            env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-            creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            self._record_exit()
+            if time.time() < self.retry_at:
+                remaining = max(1, int(self.retry_at - time.time() + 0.999))
+                return False, f"miner restart delayed for {remaining} seconds after failure"
+            try:
+                return self._start()
+            except Exception as e:
+                self._backoff(f"could not start SRBMiner: {e}")
+                raise
+
+    def _start(self):
+        conf = self.get_conf()
+        st = self.get_state()
+        ver = str(st.get("miner_version") or conf.get("SRBMINER_VERSION") or SRBMINER_DEFAULT_VERSION)
+        self.version = ver
+        exe = ensure_srbminer(ver, conf.get("SRBMINER_MD5"))
+        gpus = query_gpus()
+        apply_oc(conf, st.get("oc"))
+        args = build_miner_args(conf, gpus=gpus, sheet=st.get("sheet"), oc_override=st.get("oc"))
+        env = dict(os.environ)
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        creation = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        directory = log_dir()
+        for name in ("srbminer-console.log", "srbminer.log"):
+            path = os.path.join(directory, name)
+            try:
+                if os.path.exists(path):
+                    os.replace(path, path + ".previous")
+            except OSError as e:
+                log_event("miner-err", f"could not rotate {name}: {e}")
+        output = None
+        try:
+            try:
+                output = open(os.path.join(directory, "srbminer-console.log"), "wb")
+            except OSError as e:
+                log_event("miner-err", f"could not open miner console log: {e}")
+            target = output if output is not None else subprocess.DEVNULL
             self.proc = subprocess.Popen(
                 [exe] + args,
                 cwd=os.path.dirname(exe),
                 env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                stdout=target,
+                stderr=subprocess.STDOUT if output is not None else subprocess.DEVNULL,
                 creationflags=creation,
             )
-            self.started_at = time.time()
-            self.last_error = None
-            log_event("miner", f"started SRBMiner {ver} pid={self.proc.pid}")
-            return True, f"started SRBMiner {ver}"
+        finally:
+            if output is not None:
+                output.close()
+        self.started_at = time.time()
+        self.exit_recorded = False
+        self.last_error = None
+        log_event("miner", f"started SRBMiner {ver} pid={self.proc.pid}")
+        return True, f"started SRBMiner {ver}"
 
     def stop(self, reset_gpu_clocks=False):
         with self.lock:
+            if time.time() - self.started_at >= 120 and self.is_running():
+                self.restart_failures = 0
+                self.retry_at = 0.0
+            else:
+                self._record_exit()
             p = self.proc
             self.proc = None
             if p is not None and p.poll() is None:
@@ -239,6 +336,8 @@ class MinerManager:
     def restart(self):
         with self.lock:
             self.stop(reset_gpu_clocks=False)
+            self.restart_failures = 0
+            self.retry_at = 0.0
             self.desired_running = True
             if self.paused:
                 return True, f"stopped (currently paused: {self.pause_reason})"
