@@ -688,6 +688,18 @@ def main():
         except Exception as e:
             log_event("handoff-err", f"could not initialize {label}: {e}")
 
+    # Clean up miners left behind when an update abruptly restarted the agent.
+    if not args.no_miner:
+        try:
+            from pearl_miner import cleanup_windows_miners
+            with agent.miner.lock:
+                cleanup_windows_miners()
+                if agent.rt.get("handoff_mode") == "ai":
+                    from pearl_gpu import reset_clocks
+                    reset_clocks(len(query_gpus()) or 1)
+        except Exception as e:
+            log_event("miner-err", f"startup miner cleanup failed: {e}")
+
     def migrate_handoff():
         try:
             agent.handoff.migrate()

@@ -178,6 +178,46 @@ def query_srbminer_api(port=21550, timeout=3):
         return None
 
 
+def cleanup_windows_miners():
+    """Stop leftover PearlOS SRBMiner processes, including watchdog children."""
+    if os.name != "nt":
+        return
+    import base64
+    from pearl_gpu import query_os_processes
+
+    candidates = [p for p in query_os_processes()
+                  if str(p.get("name", "")).lower() in ("srbminer-multi.exe", "srbminer-multi")]
+    if not candidates:
+        return
+    root = os.path.normcase(os.path.abspath(os.path.join(data_dir(), "srbminer"))) + os.sep
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath($env:PEARL_MINER_CLEANUP_ROOT).TrimEnd('\') + '\'
+foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='SRBMiner-MULTI.exe'")) {
+    $path = [string]$p.ExecutablePath
+    if (-not $path) { throw "Cannot verify executable path for SRBMiner pid $($p.ProcessId)" }
+    if ([IO.Path]::GetFullPath($path).StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
+        Wait-Process -Id $p.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
+        Write-Output ("cleaned " + $p.ProcessId)
+    }
+}
+"""
+    env = dict(os.environ)
+    env["PEARL_MINER_CLEANUP_ROOT"] = root
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    r = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+        capture_output=True, text=True, errors="replace", timeout=30, env=env,
+        stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if r.returncode:
+        msg = (r.stderr or r.stdout or "unknown error").strip()[:240]
+        log_event("miner-err", f"could not clean up leftover SRBMiner processes: {msg}")
+        raise RuntimeError(f"could not clean up leftover SRBMiner processes: {msg}")
+    if r.stdout.strip():
+        log_event("miner", "cleaned up SRBMiner processes: " + ", ".join(r.stdout.splitlines()).replace("cleaned ", ""))
+
 class MinerManager:
     def __init__(self, get_conf, get_state):
         self.get_conf = get_conf
@@ -276,6 +316,7 @@ class MinerManager:
                 raise
 
     def _start(self):
+        cleanup_windows_miners()
         conf = self.get_conf()
         st = self.get_state()
         ver = str(st.get("miner_version") or conf.get("SRBMINER_VERSION") or SRBMINER_DEFAULT_VERSION)
@@ -338,8 +379,11 @@ class MinerManager:
                         p.kill()
                     except Exception:
                         pass
-            if reset_gpu_clocks:
-                reset_clocks(len(query_gpus()) or 1)
+            try:
+                cleanup_windows_miners()
+            finally:
+                if reset_gpu_clocks:
+                    reset_clocks(len(query_gpus()) or 1)
             log_event("miner", "stopped SRBMiner")
             return True, "stopped"
 
