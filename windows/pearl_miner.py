@@ -130,14 +130,24 @@ def build_miner_args(conf, gpus=None, sheet=None, oc_override=None):
         "--log-file", log_file,
     ]
     backups = build_failover_pools(conf, pool, algo, sheet=sheet)
-    for b in backups:
-        btls = tls
-        if "://" in b:
-            scheme, rest = b.split("://", 1)
+
+    def pool_entry(value):
+        value_tls = tls
+        if "://" in value:
+            scheme, value = value.split("://", 1)
             if scheme.lower() in ("tls", "ssl"):
-                btls = "true"
-            b = rest
-        args += ["--pool", b, "--wallet", wallet, "--worker", worker, "--password", password, "--tls", btls]
+                value_tls = "true"
+        return value, value_tls
+
+    # SRBMiner treats each repeated --pool as another algorithm. Failover pools
+    # for one algorithm must be a comma-separated list under a single --pool.
+    entries = [pool_entry(pool)] + [pool_entry(b) for b in backups]
+    args[args.index("--pool") + 1] = ",".join(v for v, _ in entries)
+    tls_values = [t for _, t in entries]
+    if len(set(tls_values)) > 1:
+        args[args.index("--tls") + 1] = ",".join(tls_values)
+    else:
+        args[args.index("--tls") + 1] = tls_values[0]
     if backups:
         args += [
             "--give-up-limit", str(conf.get("POOL_GIVE_UP_LIMIT") or "3"),

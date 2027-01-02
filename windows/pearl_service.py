@@ -491,6 +491,7 @@ class PearlWindowsAgent:
     def supervisor_loop(self):
         while not self.stop_event.is_set():
             try:
+                self.handoff.enforce_mining()
                 self._apply_gpu_sharing_policy()
                 with self.miner.lock:
                     self.miner._record_exit()
@@ -601,6 +602,9 @@ def make_handler(agent):
             action = routes.get((method, p))
             if not action:
                 return self._send(404, {"error": "unknown AI handoff endpoint"})
+            client_launch = action == "ai" and self.headers.get("X-Pearl-Client-Launch") == "1"
+            if client_launch:
+                return self._send(*agent.handoff.request(action, client_launch=True))
             return self._send(*agent.handoff.request(action))
 
         def do_GET(self):

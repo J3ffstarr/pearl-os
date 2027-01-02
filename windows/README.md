@@ -39,3 +39,7 @@ Local Hermes routines can switch the GPU without administrator rights:
 - The selected mode persists across restarts.
 
 The equivalent API listens on `127.0.0.1:8080`: `GET /api/ai-handoff/status`, `POST /api/ai-handoff/mine`, and `POST /api/ai-handoff/ai`. Send `Authorization: Bearer <token>` using the token in `C:\ProgramData\PearlOS\ai-handoff.token`, which is readable by XOpla, SYSTEM, and Administrators.
+
+## v2027.01.01-win4
+
+SRBMiner receives one algorithm and a single comma-separated list of failover pools. When pearl-ai is run by the owner of StrataGlimmerServe, the agent stops mining and the CLI starts that task as its owner. Direct API requests fall back to launching the unchanged Strata launcher in the owner's signed-in session, then wait for the existing periodic task if necessary. If D:/hermes/gpu-switch.disabled causes the Hermes watchdog to restart Strata during explicit mining mode, PearlOS stops that restarted Strata process to keep mining.

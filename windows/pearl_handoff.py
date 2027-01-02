@@ -232,8 +232,19 @@ def account_name():
     return os.environ.get("USERNAME") or "unknown"
 
 
+def clean_error(text):
+    text = str(text)
+    if "CLIXML" in text:
+        import html
+        parts = re.findall(r'<S S="Error">(.*?)</S>', text, flags=re.S)
+        if parts:
+            text = " ".join(html.unescape(x).replace("_x000D_", " ").replace("_x000A_", " ") for x in parts)
+    return " ".join(text.split())
+
+
 def error_text(e):
-    return " ".join(str(e).split())[:220]
+    return clean_error(e)[:220]
+
 
 
 def task(action, check=True):
@@ -330,6 +341,7 @@ class Handoff:
             "ok": True,
             "mode": self.mode(),
             "mining_flag": self.mode() == "mine",
+            "client_launch_needed": bool(getattr(self, "client_launch_needed", False) and self.mode() == "ai"),
             "model_loaded": bool(serving or ai.get("active")),
             "model_serving": serving,
             "mining": a.miner.is_running(),
@@ -361,13 +373,17 @@ class Handoff:
         return False
 
     def start_user_fallback(self):
-        log_event("handoff", "falling back to separate PearlOSStrataFallback task under the Strata task owner's account")
+        log_event("handoff", "falling back to launching the existing Strata launcher in the task owner's session")
         try:
-            task("user-fallback")
-            log_event("handoff", "PearlOSStrataFallback started")
+            import pearl_user_launch
+            result = pearl_user_launch.launch_as_user(powershell, TASK)
+            log_event("handoff", result)
+            self.user_launch_at = time.time()
             return True
         except Exception as e:
-            log_event("handoff-err", f"PearlOSStrataFallback failed: {error_text(e)}")
+            log_event("handoff-err", f"user-session Strata launch failed: {error_text(e)}")
+            self.client_launch_needed = True
+            log_event("handoff", f"waiting for {TASK} periodic restart or a launch by the task owner; mining remains paused")
             return False
 
     def migrate(self):
@@ -476,9 +492,8 @@ class Handoff:
             return 409, st
         return 200, st
 
-    def to_ai(self):
+    def prepare_ai(self):
         a = self.a
-        port = strata_port(a.conf())
         with a.policy_lock:
             self.set_mode("ai")
             with a.miner.lock:
@@ -489,9 +504,23 @@ class Handoff:
         # Give the driver a moment to release the miner's memory.
         time.sleep(1)
 
+    def to_ai(self, client_launch=False):
+        a = self.a
+        port = strata_port(a.conf())
+        self.prepare_ai()
+        self.client_launch_needed = False
+
+        if client_launch:
+            # The CLI caller is the task owner. Return after mining has stopped
+            # so that caller can start its own scheduled task immediately.
+            self.client_launch_needed = not health(a.conf())
+            log_event("handoff", "ai: miner stopped; task owner will start Strata through pearl-ai")
+            st = self.status()
+            st["prepared"] = True
+            return 200, st
+
         fallback_used = False
         user_fallback_used = False
-        launch_requested = False
 
         def user_fallback():
             nonlocal user_fallback_used
@@ -501,7 +530,6 @@ class Handoff:
             return False
 
         if health(a.conf()):
-            # Still restore the repeating task if an older version disabled it.
             if not self.restore_task(start=False):
                 log_event("handoff-err", f"Strata is serving, but {TASK} could not be confirmed enabled")
         else:
@@ -514,23 +542,25 @@ class Handoff:
                 log_event("handoff", "ai: Strata is already loading; waiting for it")
                 self.restore_task(start=False)
             else:
-                launch_requested = True
                 if not self.restore_task(start=True):
                     fallback_used = True
                     user_fallback()
 
         log_event("handoff", f"miner stopped; handed GPU to AI; waiting for port {port}")
         try:
-            timeout = max(10, int(a.conf().get("STRATA_START_TIMEOUT_SECONDS") or 180))
+            # Allow one full three-minute watchdog interval plus model loading.
+            timeout = max(10, int(a.conf().get("STRATA_START_TIMEOUT_SECONDS") or 300))
         except ValueError:
-            timeout = 180
+            timeout = 300
         began = time.time()
         deadline = began + timeout
         checked_at = began
+        last_recovery = began
         while True:
             if health(a.conf()):
                 with a.policy_lock:
                     a._apply_gpu_sharing_policy()
+                self.client_launch_needed = False
                 log_event("handoff", f"ai: Strata is serving on port {port}")
                 st = self.status()
                 st["ready"] = True
@@ -543,7 +573,6 @@ class Handoff:
                 st.update({"ok": False, "ready": False, "error": error})
                 return 504, st
 
-            # If an accepted launch did not actually start Strata, try the fallback.
             if now - checked_at >= 15:
                 checked_at = now
                 try:
@@ -563,9 +592,37 @@ class Handoff:
                             user_fallback()
                     elif not user_fallback_used:
                         user_fallback()
+                    elif now - last_recovery >= 30:
+                        # A previous user-session launch may still be starting.
+                        self.client_launch_needed = True
+                        last_recovery = now
             time.sleep(2)
 
-    def request(self, action):
+    def enforce_mining(self):
+        """Compensate only for Hermes' override that makes its watchdog ignore mining mode."""
+        a = self.a
+        if os.name != "nt" or self.mode() != "mine":
+            return
+        override = a.conf().get("HERMES_GPU_SWITCH_DISABLED_FILE") or "D:/hermes/gpu-switch.disabled"
+        if not os.path.exists(override):
+            return
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            with a.policy_lock:
+                if self.mode() != "mine":
+                    return
+                procs = list_strata(strata_port(a.conf()))
+                if procs:
+                    log_event("handoff", "Hermes watchdog restarted Strata while gpu-switch.disabled ignores mining mode; stopping Strata to keep mining")
+                    pids = {int(p["pid"]) for p in procs}
+                    for p in procs:
+                        if int(p.get("ppid") or 0) not in pids:
+                            run(["taskkill", "/PID", str(int(p["pid"])), "/T", "/F"], check=False)
+        finally:
+            self.lock.release()
+
+    def request(self, action, client_launch=False):
         if action == "status":
             return 200, self.status()
         if not self.lock.acquire(blocking=False):
@@ -573,7 +630,10 @@ class Handoff:
         try:
             if os.name != "nt":
                 return 400, {"ok": False, "error": "AI handoff requires Windows"}
-            return self.to_mine() if action == "mine" else self.to_ai()
+            if action == "mine":
+                self.client_launch_needed = False
+                return self.to_mine()
+            return self.to_ai(client_launch=True) if client_launch else self.to_ai()
         except Exception as e:
             log_event("handoff-err", f"{action}: {e}")
             return 500, {"ok": False, "error": str(e)}

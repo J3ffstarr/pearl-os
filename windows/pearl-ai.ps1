@@ -9,20 +9,99 @@ try {
     $dataDir = if ($env:PEARL_DATA_DIR) { $env:PEARL_DATA_DIR } else { Join-Path $env:ProgramData "PearlOS" }
     $token = (Get-Content -LiteralPath (Join-Path $dataDir "ai-handoff.token") -Raw).Trim()
     $port = 8080
-    $url = "http://127.0.0.1:$port/api/ai-handoff/$Action"
+    if ($env:PEARL_LOCAL_PORT) { $port = [int]$env:PEARL_LOCAL_PORT }
+    $base = "http://127.0.0.1:$port/api/ai-handoff"
+    $headers = @{ Authorization = "Bearer $token" }
     $method = if ($Action -eq "status") { "GET" } else { "POST" }
+    $clientLaunch = $false
+
+    if ($Action -eq "ai") {
+        try {
+            $svc = New-Object -ComObject Schedule.Service
+            $svc.Connect()
+            $scheduled = $svc.GetFolder([string][char]92).GetTask("StrataGlimmerServe")
+            $owner = [string]$scheduled.Definition.Principal.UserId
+            if ($owner -notlike "S-1-*") {
+                $owner = (New-Object System.Security.Principal.NTAccount($owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+            }
+            $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            if ($identity.User.Value -eq $owner) {
+                $clientLaunch = $true
+                $headers["X-Pearl-Client-Launch"] = "1"
+            }
+        } catch {
+            [Console]::Error.WriteLine("pearl-ai: could not check task owner; using agent handoff: $($_.Exception.Message)")
+        }
+    }
+
     $params = @{
-        Uri = $url
+        Uri = "$base/$Action"
         Method = $method
-        Headers = @{ Authorization = "Bearer $token" }
-        TimeoutSec = $(if ($Action -eq "status") { 15 } else { 300 })
+        Headers = $headers
+        TimeoutSec = $(if ($Action -eq "status") { 15 } else { 360 })
         UseBasicParsing = $true
     }
-    # PearlOS always serves its local API on the configured WEB_PORT; this CLI uses 8080 by default.
-    if ($env:PEARL_LOCAL_PORT) {
-        $params.Uri = "http://127.0.0.1:$($env:PEARL_LOCAL_PORT)/api/ai-handoff/$Action"
-    }
     $result = Invoke-RestMethod @params
+
+    if ($clientLaunch -and $result.prepared) {
+        $readParams = @{
+            Uri = "$base/status"
+            Method = "GET"
+            Headers = @{ Authorization = "Bearer $token" }
+            TimeoutSec = 15
+            UseBasicParsing = $true
+        }
+        $deadline = (Get-Date).AddSeconds(300)
+        $state = Invoke-RestMethod @readParams
+        if ($state.mode -ne "ai" -or $state.mining) {
+            throw "AI handoff was interrupted; Strata was not started by the CLI"
+        }
+        if (-not $state.model_serving) {
+            $started = $false
+            try {
+                if (-not $scheduled.Enabled) {
+                    Enable-ScheduledTask -TaskName "StrataGlimmerServe" -TaskPath ([string][char]92) -ErrorAction Stop | Out-Null
+                }
+                Start-ScheduledTask -TaskName "StrataGlimmerServe" -TaskPath ([string][char]92) -ErrorAction Stop
+                [Console]::Error.WriteLine("pearl-ai: started StrataGlimmerServe as task owner $env:USERNAME")
+                $started = $true
+            } catch {
+                [Console]::Error.WriteLine("pearl-ai: Start-ScheduledTask failed: $($_.Exception.Message); running the existing launcher as $env:USERNAME")
+                $actionDef = $scheduled.Definition.Actions.Item(1)
+                Start-Process -FilePath ([string]$actionDef.Path) -ArgumentList ([string]$actionDef.Arguments) -WindowStyle Hidden | Out-Null
+                $started = $true
+            }
+        }
+
+        $launchedAt = Get-Date
+        $retried = $false
+        while ($true) {
+            $state = Invoke-RestMethod @readParams
+            if ($state.mode -ne "ai") {
+                throw "AI handoff was interrupted by another mode change"
+            }
+            if ($state.model_serving) {
+                $state | Add-Member -NotePropertyName ready -NotePropertyValue $true -Force
+                $result = $state
+                break
+            }
+            if ((Get-Date) -ge $deadline) {
+                throw "Strata did not become ready within 300 seconds; AI mode remains selected"
+            }
+            if (-not $retried -and ((Get-Date) - $launchedAt).TotalSeconds -ge 30) {
+                $retried = $true
+                $loading = @(Get-Process -Name "strata-glimmer" -ErrorAction SilentlyContinue)
+                $controllers = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.CommandLine -match '(?i)strata\.py.*\b(launch|serve|server)\b' })
+                if ($loading.Count -eq 0 -and $controllers.Count -eq 0) {
+                    [Console]::Error.WriteLine("pearl-ai: Strata has not started; running the existing launcher directly as $env:USERNAME")
+                    $actionDef = $scheduled.Definition.Actions.Item(1)
+                    Start-Process -FilePath ([string]$actionDef.Path) -ArgumentList ([string]$actionDef.Arguments) -WindowStyle Hidden | Out-Null
+                }
+            }
+            Start-Sleep -Seconds 2
+        }
+    }
     $result | ConvertTo-Json -Depth 5
     exit 0
 } catch {

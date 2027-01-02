@@ -48,7 +48,7 @@ def run(args,timeout=20,check=False):
  assert args[0]=="taskkill",args
  assert a.rt.get("handoff_mode")=="mine","mining flag must precede stopping Strata"
  assert os.path.exists(h.mining_flag_path())
- assert a.miner.ai_hold_check(),"miner must not start during transition"
+ assert a.miner.ai_hold_check() or a.policy_lock._is_owned(),"miner transition must be protected"
  w["calls"].append("kill")
  if not w["kill_fail"]: w["strata"]=False
  return SimpleNamespace(returncode=0,stdout="",stderr="")
@@ -71,6 +71,17 @@ with ExitStack() as st:
   (time,"time",{"side_effect":lambda:clock[0]}),(time,"sleep",{"side_effect":sleep}),
  ]:
   st.enter_context(patch.object(obj,name,**kw))
+
+ import pearl_user_launch
+ def native_launch(powershell, task):
+  w["calls"].append("user-fallback")
+  if "user-fallback" in w["deny"]:
+   raise RuntimeError("no signed-in session")
+  assert not w["miner"]
+  w["strata"]=True
+  w["ready_at"]=clock[0]+w["load_delay"]
+  return "started as task owner"
+ st.enter_context(patch.object(pearl_user_launch,"launch_as_user",side_effect=native_launch))
 
  def agent():
   global a
@@ -142,6 +153,44 @@ with ExitStack() as st:
  code,d=a.handoff.to_ai()
  assert code==200 and d["ready"] and w["calls"]==["run","fallback"],(d,w)
  print("PASS accepted launch that does not start model triggers fallback")
+
+ reset(strata=False,deny={"run","fallback","user-fallback"})
+ agent();w["miner"]=True
+ real_sleep=sleep
+ def periodic(x):
+  real_sleep(x)
+  if clock[0]>=periodic_at and not w["strata"]:
+   assert a.handoff.mode()=="ai" and not os.path.exists(h.mining_flag_path())
+   w["strata"]=True
+   w["ready_at"]=clock[0]+60
+ periodic_at=clock[0]+180
+ with patch.object(time,"sleep",side_effect=periodic):
+  code,d=a.handoff.to_ai()
+ assert code==200 and d["ready"],d
+ print("PASS periodic watchdog recovery within extended timeout")
+
+ reset(strata=False,miner=True)
+ agent();w["miner"]=True
+ code,d=a.handoff.to_ai(client_launch=True)
+ assert code==200 and d["prepared"] and d["mode"]=="ai" and not d["mining"] and d["client_launch_needed"],d
+ assert not w["calls"] and not os.path.exists(h.mining_flag_path())
+ ps("Start-ScheduledTask")
+ assert health({})
+ print("PASS CLI preparation stops mining before task owner starts Strata")
+
+ with patch.object(h,"os",FakeOS()):
+  override=os.path.join(td,"gpu-switch.disabled")
+  open(override,"w").close()
+  reset()
+  agent();a.handoff.set_mode("mine")
+  with patch.object(a,"conf",return_value={"HERMES_GPU_SWITCH_DISABLED_FILE":override}):
+   a.handoff.enforce_mining()
+   assert not w["strata"] and "kill" in w["calls"]
+   w["strata"]=True;w["calls"].clear()
+   a.handoff.set_mode("ai")
+   a.handoff.enforce_mining()
+   assert w["strata"] and not w["calls"]
+ print("PASS mining protection when Hermes override ignores mining flag")
 
  reset(strata=False,deny={"run","fallback","user-fallback"})
  agent();w["miner"]=True
@@ -239,3 +288,14 @@ with ExitStack() as st:
  miner.reset_backoff()
  assert miner.start()[0] is False
  print("PASS AI hold still prevents miner start")
+
+args=m.build_miner_args({"WALLET":"wallet123","POOL":"pearl-ca1.luckypool.io:3360"},gpus=[{"name":"NVIDIA GeForce RTX 4090"}])
+assert args.count("--pool")==1 and args.count("--wallet")==1 and args.count("--algorithm-gpu")==1,args
+assert args[args.index("--pool")+1]=="pearl-ca1.luckypool.io:3360,pearl-ca2.luckypool.io:3360,pearl-us-west.luckypool.io:3360,pearl-us-central.luckypool.io:3360,pearl-ca1.lproute.com:3360",args
+assert args[args.index("--algorithm-gpu")+1]=="pearlhash"
+single=m.build_miner_args({"WALLET":"wallet123","POOL":"127.0.0.1:3360"},gpus=[])
+assert single[single.index("--pool")+1]=="127.0.0.1:3360" and "--give-up-limit" not in single
+mixed=m.build_miner_args({"WALLET":"wallet123","POOL":"127.0.0.1:3360","POOL_BACKUP":"tls://127.0.0.1:3361"},gpus=[])
+assert mixed[mixed.index("--pool")+1]=="127.0.0.1:3360,127.0.0.1:3361"
+assert mixed[mixed.index("--tls")+1]=="false,true"
+print("PASS miner uses one algorithm and one comma-separated failover pool list")
