@@ -335,6 +335,12 @@ def diag_events(redact=None):
         add("diag", "clock: " + time.strftime("%Y-%m-%d %H:%M:%S %Z") + " " + td)
     except Exception:
         add("diag", "clock: " + time.strftime("%Y-%m-%d %H:%M:%S %Z"))
+    try:
+        bc = open("/run/pearl/boot-check.json", encoding="utf-8").read().strip()
+        if bc:
+            add("boot-check", bc[:260])
+    except Exception:
+        pass
     return out
 
 

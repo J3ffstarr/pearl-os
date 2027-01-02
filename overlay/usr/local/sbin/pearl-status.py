@@ -535,7 +535,7 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "matrix_color": matrix_color(), "pearlos_version": pearlos_version(), "signed_updates": True, "tune": tune_view(), "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
+            "display_mode": display_mode(), "matrix_color": matrix_color(), "pearlos_version": pearlos_version(), "boot_check": boot_check(), "signed_updates": True, "tune": tune_view(), "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
@@ -615,6 +615,14 @@ def set_display(body):
     if status == 200:
         result["matrix_color"] = matrix_color()
     return status, result
+
+
+def boot_check():
+    try:
+        import json as _json
+        return _json.load(open("/run/pearl/boot-check.json"))
+    except Exception:
+        return None
 
 def pearlos_version():
     try:

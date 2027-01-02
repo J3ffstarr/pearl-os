@@ -1,0 +1,12 @@
+[Unit]
+Description=VaporwaveOS boot default check (home rigs boot VaporwaveOS, Hive stays a manual fallback)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pearl-bootfix.sh
+TimeoutStartSec=180
+Nice=19
+
+[Install]
+WantedBy=multi-user.target
