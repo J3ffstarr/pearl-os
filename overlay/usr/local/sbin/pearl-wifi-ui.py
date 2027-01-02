@@ -118,6 +118,48 @@ def ask_password(win, ssid):
             pw += chr(ch)
 
 
+def _profiles_for_ssid(ssid):
+    rc, out = nmcli(["-t", "-f", "NAME,TYPE", "connection", "show"], 10)
+    matches = []
+    for line in out.splitlines():
+        p = split_terse(line)
+        if len(p) >= 2 and p[1] == "802-11-wireless":
+            rc2, s = nmcli(["-g", "802-11-wireless.ssid", "connection", "show", p[0]], 10)
+            if (s.strip() or p[0]) == ssid:
+                matches.append(p[0])
+    return matches
+
+
+def _connect_with_password(ssid, pw):
+    """Update existing profile PSK or create a fresh one, avoiding stale-secret conflicts."""
+    profs = _profiles_for_ssid(ssid)
+    if profs:
+        primary = profs[0]
+        # Remove any extra duplicate profiles for this SSID so NM doesn't pick a stale one
+        for dup in profs[1:]:
+            nmcli(["connection", "delete", "id", dup], 10)
+        if pw:
+            nmcli(["connection", "modify", primary, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", pw], 10)
+        else:
+            nmcli(["connection", "modify", primary, "remove", "wifi-sec"], 10)
+        nmcli(["connection", "modify", primary, "connection.autoconnect", "yes",
+               "connection.autoconnect-priority", "50", "ipv4.route-metric", "150"], 10)
+        rc, out = nmcli(["connection", "up", "id", primary], 45)
+        if rc == 0:
+            return rc, out
+        # Fallback: delete stale profile and recreate via nmcli device wifi connect
+        nmcli(["connection", "delete", "id", primary], 10)
+    args = ["device", "wifi", "connect", ssid]
+    if pw:
+        args += ["password", pw]
+    rc, out = nmcli(args, 45)
+    if rc == 0:
+        for prof in _profiles_for_ssid(ssid):
+            nmcli(["connection", "modify", prof, "connection.autoconnect", "yes",
+                   "connection.autoconnect-priority", "50", "ipv4.route-metric", "150"], 10)
+    return rc, out
+
+
 def connect(win, net):
     ssid = net["ssid"]
     secured = bool(net["security"]) and net["security"] not in ("--", "")
@@ -129,23 +171,20 @@ def connect(win, net):
             return
     message(win, f"Connecting to {ssid} ...", wait=False)
     if ssid in saved and pw is None:
-        rc, out = nmcli(["connection", "up", "id", saved[ssid]], 60)
-        if rc != 0 and secured:
+        rc, out = nmcli(["connection", "up", "id", saved[ssid]], 45)
+        if rc != 0:
+            # Saved password may be wrong or stale: ALWAYS prompt for a new password
             pw = ask_password(win, ssid)
             if pw is None:
                 return
             message(win, f"Connecting to {ssid} ...", wait=False)
-            rc, out = nmcli(["device", "wifi", "connect", ssid, "password", pw], 60)
+            rc, out = _connect_with_password(ssid, pw)
     else:
-        args = ["device", "wifi", "connect", ssid]
-        if pw:
-            args += ["password", pw]
-        rc, out = nmcli(args, 60)
+        rc, out = _connect_with_password(ssid, pw)
     if rc == 0:
-        # make sure it is saved and reconnects automatically
-        for name, prof in saved_profiles().items():
-            if name == ssid:
-                nmcli(["connection", "modify", prof, "connection.autoconnect", "yes"], 10)
+        for prof in _profiles_for_ssid(ssid):
+            nmcli(["connection", "modify", prof, "connection.autoconnect", "yes",
+                   "connection.autoconnect-priority", "50", "ipv4.route-metric", "150"], 10)
         message(win, f"Connected to {ssid}\nSaved. It will reconnect after reboots.")
     else:
         err = out.strip().splitlines()[-1] if out.strip() else "unknown error"

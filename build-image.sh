@@ -109,6 +109,7 @@ GRUB_CMDLINE_LINUX="nomodeset"
 EOF
 chroot "$MNT" update-grub
 chroot "$MNT" update-initramfs -u -k all
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
 for m in dev proc sys; do umount -lf "$MNT/$m"; done
 sync
 ls -la "$MNT/boot" "$MNT/boot/grub" | head -20

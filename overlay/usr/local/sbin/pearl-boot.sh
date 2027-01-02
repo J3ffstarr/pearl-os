@@ -8,6 +8,18 @@
 load_conf
 mkdir -p /var/log/pearl /var/lib/pearlos
 
+# ---- 0. DNS sanity: never stay stuck on a static build-host /etc/resolv.conf ----
+fix_resolv_conf() {
+  if [ ! -L /etc/resolv.conf ] || grep -qs '198\.18\.0\.53' /etc/resolv.conf 2>/dev/null; then
+    if [ -e /run/systemd/resolve/stub-resolv.conf ] || systemctl is-enabled systemd-resolved.service >/dev/null 2>&1 || [ -f /lib/systemd/system/systemd-resolved.service ]; then
+      ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+      timeout 10 systemctl --no-block start systemd-resolved.service >/dev/null 2>&1 || true
+      log "repaired /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf"
+    fi
+  fi
+}
+fix_resolv_conf
+
 # ---- 1. essential: Wi-Fi profiles and login password ----
 /usr/local/sbin/pearl-wifi.sh || log "Wi-Fi setup failed"
 /usr/local/sbin/pearl-security.sh || log "security setup failed"
@@ -46,4 +58,6 @@ for svc in pearl-netwatch.service pearl-report.service pearl-bootorder.service; 
     systemctl --no-block start "$svc" >/dev/null 2>&1 || true
   fi
 done
+# Write redacted diagnostics to PEARLOS FAT partition (non-blocking)
+(/usr/local/sbin/pearl-diag.sh >/dev/null 2>&1 || true) &
 exit 0

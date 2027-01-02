@@ -124,7 +124,10 @@ class Reporter:
         if c.get("STATUS_PASSWORD"):
             import base64
             headers["Authorization"] = "Basic " + base64.b64encode(("miner:" + c["STATUS_PASSWORD"]).encode()).decode()
-        st, d = http(f"http://127.0.0.1:{port}/api/stats", headers=headers, timeout=10)
+        try:
+            st, d = http(f"http://127.0.0.1:{port}/api/stats", headers=headers, timeout=10)
+        except Exception as e:
+            st, d = 0, str(e)
         if st != 200 or not isinstance(d, dict):
             d = {"rig": c.get("WORKER_NAME") or socket.gethostname(), "miner_service": "unknown", "stats_error": f"local status HTTP {st}"}
         d["lan_ip"] = lan_ip()

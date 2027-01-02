@@ -22,7 +22,7 @@ else
   # offline rootfs: bind mounts for chroot
   for m in dev proc sys; do mount --bind /$m "$ROOT/$m"; done
   rm -f "$ROOT/etc/resolv.conf"; cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
-  trap 'for m in dev proc sys; do umount -lf "$ROOT/$m" 2>/dev/null || true; done' EXIT
+  trap 'ln -sf ../run/systemd/resolve/stub-resolv.conf "$ROOT/etc/resolv.conf" 2>/dev/null || true; for m in dev proc sys; do umount -lf "$ROOT/$m" 2>/dev/null || true; done' EXIT
   chroot "$ROOT" bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y linux-generic grub-pc-bin grub-efi-amd64-bin '$NVIDIA_PKG' openssh-server python3 curl ca-certificates pciutils ethtool htop nano jq xz-utils dosfstools efibootmgr network-manager wpasupplicant iw wireless-regdb linux-firmware rfkill fail2ban ufw iputils-ping"
 fi
 
