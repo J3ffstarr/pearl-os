@@ -56,7 +56,12 @@ try {
         if ($state.mode -ne "ai" -or $state.mining) {
             throw "AI handoff was interrupted; Strata was not started by the CLI"
         }
-        if (-not $state.model_serving) {
+        $existingControllers = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match '(?i)strata\.py.*\b(launch|serve|server)\b' })
+        $existingEngines = @(Get-Process -Name "strata-glimmer" -ErrorAction SilentlyContinue)
+        if (-not $state.model_serving -and ($existingControllers.Count -gt 0 -or $existingEngines.Count -gt 0)) {
+            [Console]::Error.WriteLine("pearl-ai: Strata is already starting; waiting for it")
+        } elseif (-not $state.model_serving) {
             $started = $false
             try {
                 if (-not $scheduled.Enabled) {

@@ -163,11 +163,75 @@ def apply_oc(conf, oc_override=None):
     return {"ok": True, "applied": applied, "effective": eff}
 
 
+def reset_windows_clock_offsets(gpu_count=1):
+    """Clear SRBMiner clock offsets, which persist when Windows terminates the miner."""
+    if os.name != "nt":
+        return
+    import ctypes as c
+
+    class ClockOffsets(c.Structure):
+        _fields_ = [
+            ("version", c.c_uint), ("type", c.c_int), ("pstate", c.c_int),
+            ("clk", c.c_int), ("min", c.c_int), ("max", c.c_int),
+        ]
+
+    initialized = False
+    try:
+        nvml = c.WinDLL("nvml.dll")
+        nvml.nvmlInit_v2.restype = c.c_int
+        nvml.nvmlShutdown.restype = c.c_int
+        nvml.nvmlDeviceGetHandleByIndex_v2.argtypes = [c.c_uint, c.POINTER(c.c_void_p)]
+        nvml.nvmlDeviceGetHandleByIndex_v2.restype = c.c_int
+        nvml.nvmlDeviceGetClockOffsets.argtypes = [c.c_void_p, c.POINTER(ClockOffsets)]
+        nvml.nvmlDeviceGetClockOffsets.restype = c.c_int
+        nvml.nvmlDeviceSetClockOffsets.argtypes = [c.c_void_p, c.POINTER(ClockOffsets)]
+        nvml.nvmlDeviceSetClockOffsets.restype = c.c_int
+        rc = nvml.nvmlInit_v2()
+        if rc:
+            raise RuntimeError(f"NVML initialization returned {rc}")
+        initialized = True
+        for i in range(max(1, int(gpu_count or 1))):
+            h = c.c_void_p()
+            rc = nvml.nvmlDeviceGetHandleByIndex_v2(i, c.byref(h))
+            if rc:
+                log_event("oc-err", f"could not access GPU {i} to reset clock offsets: NVML {rc}")
+                continue
+            for kind, label in ((0, "core"), (2, "memory")):
+                v = ClockOffsets()
+                v.version = c.sizeof(ClockOffsets) | (1 << 24)
+                v.type = kind
+                v.pstate = 0
+                rc = nvml.nvmlDeviceGetClockOffsets(h, c.byref(v))
+                if rc:
+                    log_event("oc-err", f"gpu{i}: could not read {label} clock offset: NVML {rc}")
+                    continue
+                previous = v.clk
+                if previous == 0:
+                    continue
+                v.clk = 0
+                rc = nvml.nvmlDeviceSetClockOffsets(h, c.byref(v))
+                check = ClockOffsets()
+                check.version = v.version
+                check.type = kind
+                check.pstate = 0
+                read_rc = nvml.nvmlDeviceGetClockOffsets(h, c.byref(check))
+                if rc or read_rc or check.clk != 0:
+                    log_event("oc-err", f"gpu{i}: failed to reset {label} clock offset from {previous} MHz (set={rc}, read={read_rc}, current={check.clk})")
+                else:
+                    log_event("oc", f"gpu{i}: reset {label} clock offset from {previous} MHz to 0 for AI")
+    except Exception as e:
+        log_event("oc-err", f"could not reset GPU clock offsets: {e}")
+    finally:
+        if initialized:
+            nvml.nvmlShutdown()
+
+
 def reset_clocks(gpu_count=1):
     """Unlock core and memory clocks so local AI (Strata / Muse Glimmer) gets full boost."""
     for i in range(max(1, int(gpu_count or 1))):
         _run_smi(["-i", str(i), "-rgc"])
         _run_smi(["-i", str(i), "-rmc"])
+    reset_windows_clock_offsets(gpu_count)
 
 
 DEFAULT_AI_MODEL_VRAM_MB = 4096
