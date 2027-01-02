@@ -1,0 +1,35 @@
+# PearlOS for Windows configuration (installed to C:\ProgramData\PearlOS\pearl.conf)
+# Never commit your real DASHBOARD_TOKEN to git!
+
+# ---- Pool & Wallet ----
+WALLET=prl1pmkd6yahjatw5csehms4n5a8zcc4zpvys9aavyeh7xyrcqgvr00fsh6595k
+POOL=pearl-ca1.luckypool.io:3360
+ALGO=pearlhash
+WORKER_NAME=3DBRICK
+PASSWORD=x
+TLS=false
+POOL_AUTO_BACKUPS=yes
+POOL_GIVE_UP_LIMIT=3
+POOL_MAIN_RECONNECT=10
+
+# ---- Miner ----
+SRBMINER_VERSION=4.0.1
+SRBMINER_MD5=cbffb26388996e11d855a3b3fb349198
+
+# ---- Overclock (RTX 4090 PROFILE=auto -> 400W power limit, 2505 MHz locked core, +250 core offset) ----
+PROFILE=auto
+HARD_MAX_POWER=450
+
+# ---- GPU Sharing (auto-pause when Hermes / Strata / Muse Glimmer uses the 4090) ----
+AI_VRAM_THRESHOLD_MB=512
+AI_RESUME_COOLDOWN_SECONDS=20
+AI_PROCESS_NAMES=strata,hermes,llama-server,llama,ollama,koboldcpp,vllm,comfyui
+
+# ---- Dual-Boot OS Switcher (UEFI entry match order in bcdedit /enum firmware) ----
+PEARLOS_BOOT_MATCH=pearlos,samsung,usb
+
+# ---- Pearl Rigs Dashboard (replace placeholder with your rig token) ----
+DASHBOARD_TOKEN=CHANGE_ME_DASHBOARD_TOKEN
+DASHBOARD_HOME=https://pearl-rigs-jeff.netlify.app/dashboard.json
+REPORT_SECONDS=10
+WEB_PORT=8080

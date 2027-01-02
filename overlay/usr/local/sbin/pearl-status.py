@@ -712,7 +712,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/miner/start", "/api/miner/stop", "/api/os/switch", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
@@ -781,6 +781,23 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/miner/restart":
             r = subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True, text=True)
             return self._json(200 if r.returncode == 0 else 500, {"ok": r.returncode == 0})
+        if path == "/api/miner/start":
+            r = subprocess.run(["systemctl", "start", "pearl-miner"], capture_output=True, text=True)
+            return self._json(200 if r.returncode == 0 else 500, {"ok": r.returncode == 0, "message": "miner started" if r.returncode == 0 else (r.stderr or "start failed")})
+        if path == "/api/miner/stop":
+            r = subprocess.run(["systemctl", "stop", "pearl-miner"], capture_output=True, text=True)
+            return self._json(200 if r.returncode == 0 else 500, {"ok": r.returncode == 0, "message": "miner stopped" if r.returncode == 0 else (r.stderr or "stop failed")})
+        if path == "/api/os/switch":
+            try:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(min(n, 65536)).decode() or "{}") if n else {}
+            except Exception:
+                body = {}
+            target = str(body.get("target") or "pearlos-windows").strip().lower()
+            r = subprocess.run(["/usr/local/sbin/pearl-os-switch.sh", target], capture_output=True, text=True, timeout=20)
+            if r.returncode == 0:
+                return self._json(200, {"ok": True, "message": (r.stdout.strip() or "Rebooting into Windows")})
+            return self._json(500, {"ok": False, "error": (r.stderr.strip() or r.stdout.strip() or "OS switch failed")})
         try:
             n = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(min(n, 65536)).decode() or "{}")

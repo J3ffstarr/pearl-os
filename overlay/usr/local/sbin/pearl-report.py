@@ -15,10 +15,12 @@ sys.path.insert(0, "/usr/local/sbin")
 DEFAULT_HOME = "https://pearl-rigs-jeff.netlify.app/dashboard.json"
 STATE = "/var/lib/pearlos/report-state.json"
 ALLOWED = {
-    ("POST", "/api/oc"): 120, ("POST", "/api/miner/restart"): 30, ("POST", "/api/display"): 15,
+    ("POST", "/api/oc"): 120, ("POST", "/api/miner/restart"): 30, ("POST", "/api/miner/start"): 20,
+    ("POST", "/api/miner/stop"): 20, ("POST", "/api/os/switch"): 30, ("POST", "/api/display"): 15,
     ("POST", "/api/fan"): 15, ("POST", "/api/update"): 20, ("POST", "/api/sheet"): 30,
     ("POST", "/api/miner/version"): 180, ("POST", "/api/safety/ack"): 15, ("POST", "/api/safety/revert"): 30,
 }
+SHARED_REV_FILE = "/var/lib/pearlos/shared-config-rev.json"
 UA = "pearl-report/1.0"
 
 
@@ -133,7 +135,52 @@ class Reporter:
         d["lan_ip"] = lan_ip()
         d["events"] = recent_events()
         d["hostname"] = socket.gethostname()
+        d["os"] = "pearlos-linux"
         return d
+
+    def sync_shared_config(self, c, sc):
+        try:
+            rev = int(sc.get("revision") or 0)
+        except (TypeError, ValueError):
+            return
+        if rev <= 0:
+            return
+        cur = 0
+        try:
+            cur = int(json.load(open(SHARED_REV_FILE, encoding="utf-8")).get("revision") or 0)
+        except Exception:
+            cur = 0
+        if rev <= cur:
+            return
+        settings = sc.get("settings")
+        if not isinstance(settings, dict):
+            return
+        steps = [
+            ("display_mode", "/api/display", lambda v: {"mode": v} if v in ("neon", "matrix") else None),
+            ("fan", "/api/fan", lambda v: v if isinstance(v, dict) and v else None),
+            ("oc", "/api/oc", lambda v: v if isinstance(v, dict) and v else None),
+            ("sheet", "/api/sheet", lambda v: v if isinstance(v, dict) and v else None),
+            ("miner_version", "/api/miner/version", lambda v: {"version": str(v)} if v else None),
+        ]
+        all_ok = True
+        for key, path, builder in steps:
+            if key not in settings:
+                continue
+            payload = builder(settings[key])
+            if not payload:
+                continue
+            code, _ = self.run_command(c, {"method": "POST", "path": path, "body": payload})
+            log(f"shared_config sync rev={rev} {key} -> {code}")
+            if not (200 <= code < 300):
+                all_ok = False
+        if all_ok:
+            try:
+                os.makedirs(os.path.dirname(SHARED_REV_FILE), exist_ok=True)
+                with open(SHARED_REV_FILE + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump({"revision": rev, "applied_at": time.time()}, f)
+                os.replace(SHARED_REV_FILE + ".tmp", SHARED_REV_FILE)
+            except Exception:
+                pass
 
     def run_command(self, c, cmd):
         method = str(cmd.get("method") or "POST").upper()
@@ -175,6 +222,8 @@ class Reporter:
             raise PermissionError("dashboard rejected this rig's token (re-link with pearl-link)")
         if st != 200:
             raise RuntimeError(f"ingest HTTP {st}")
+        if isinstance(resp, dict) and isinstance(resp.get("shared_config"), dict):
+            self.sync_shared_config(c, resp["shared_config"])
         st, resp = http(base + "/api/commands", headers=auth, timeout=20)
         if st == 200 and isinstance(resp, dict):
             for cmd in resp.get("commands") or []:
@@ -205,7 +254,7 @@ class Reporter:
                     log("offline:", msg)
                     self.last_err = msg
                 wait = backoff
-                backoff = min(backoff * 2, 120)
+                backoff = min(backoff * 2, 15)
             time.sleep(wait)
 
 
