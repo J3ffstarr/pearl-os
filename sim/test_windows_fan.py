@@ -203,6 +203,18 @@ class FanTests(unittest.TestCase):
         self.f.tick()
         self.assertEqual((self.api.mode,self.api.level),(1,68))
 
+    def test_fast_external_change_detection(self):
+        self.f.tick()
+        self.assertFalse(self.f.external_change())
+        self.api.level=42
+        self.assertTrue(self.f.external_change())
+        self.f.tick()
+        self.assertEqual(self.api.level,60)
+        self.assertIn("42%",self.f.status()["fan_control"]["last_conflict"]["message"])
+        self.f.release("test")
+        self.api.set(0,55)
+        self.assertFalse(self.f.external_change())
+
     def test_stats(self):
         self.f.tick()
         stats=self.a.collect_stats()

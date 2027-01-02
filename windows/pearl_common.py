@@ -6,7 +6,7 @@ import os
 import socket
 import time
 
-VERSION = "v2027.01.02-win11"
+VERSION = "v2027.01.02-win12"
 DEFAULT_DASHBOARD_HOME = "https://pearl-rigs-jeff.netlify.app/dashboard.json"
 
 # Exact same Ed25519 public key pinned in PearlOS Linux (/etc/pearl/update-signing.pub)

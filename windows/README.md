@@ -63,8 +63,8 @@ Edit these limits only in C:/ProgramData/PearlOS/pearl.conf. The agent adds miss
 
 Windows monitors fans but does not take control of them, avoiding conflicts with ASUS Armoury Crate, ASUS Fan Control, MSI Afterburner, and the GPU's automatic fan curve. A hot GPU fan below HARD_MIN_FAN (default 30%) but above 0% produces a warning.
 
-## v2027.01.02-win11: Windows smart fan control
+## v2027.01.02-win11 / win12: Windows smart fan control
 
 The FAN CONTROL panel on the rig detail page controls Windows GPU fans through NVIDIA NVAPI. AUTO follows the fan curve, MANUAL uses a fixed percentage, and DEFAULT returns control to the NVIDIA driver. The default mining curve is 40 C: 50%, 55 C: 65%, 65 C: 80%, 70 C: 90%, and 75 C: 100%, with a 60% minimum while mining. Fans run at 100% at the critical temperature, during safety throttling, or when temperature cannot be read.
 
-PearlOS returns the fans to NVIDIA driver control when switching to AI, when mining stops, and when the agent stops. A separate guardian process restores driver control if the agent crashes. If ASUS Armoury Crate, MSI Afterburner, or another program changes the fan setting, PearlOS records and reports the conflict and reapplies its setting while mining. Use DEFAULT to leave fan control to other software. The temperature safety limits still come only from pearl.conf.
+PearlOS returns the fans to NVIDIA driver control when switching to AI, when mining stops, and when the agent stops. A separate guardian process restores driver control if the agent crashes. If ASUS Armoury Crate, MSI Afterburner, or another program changes the fan setting, PearlOS records and reports the conflict and reapplies its setting while mining. While PearlOS controls the fans, it checks for such changes every 0.5 seconds. Use DEFAULT to leave fan control to other software. The temperature safety limits still come only from pearl.conf.

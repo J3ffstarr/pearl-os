@@ -609,9 +609,12 @@ class FanController:
                         self.conflict_count += 1
                         self.conflicts = [t for t in self.conflicts if now - t < 120] + [now]
                         vendors = ", ".join(self.vendor_names()) or "another program"
+                        observed = ", ".join(
+                            f"{x['level']}%" if x["mode"] == 1 else "driver auto" for x in current if
+                            x["mode"] != 1 or int(x["level"]) != int(previous))
                         self.last_conflict = {
                             "at": now,
-                            "message": f"GPU{i} fan control was changed externally (PearlOS set {previous}%); detected: {vendors}",
+                            "message": f"GPU{i} fan control was changed externally to {observed} (PearlOS set {previous}%); running fan software: {vendors}",
                         }
                         if now - self.last_conflict_log >= 60:
                             self.last_conflict_log = now
@@ -681,10 +684,34 @@ class FanController:
                     self.tick()
                 except Exception as e:
                     self.error(e)
-                self.wake.wait(max(0.2, INTERVAL - (time.monotonic() - began)))
+                deadline = began + INTERVAL
+                # NVAPI reads are cheap; correct competing changes sooner than the next curve update.
+                while not stop.is_set():
+                    left = deadline - time.monotonic()
+                    if self.wake.wait(max(0.05, min(0.5, left))):
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                    try:
+                        if self.external_change():
+                            break
+                    except Exception as e:
+                        self.error(e)
+                        break
         finally:
             if stop.is_set():
                 self.close()
+
+    def external_change(self):
+        """Wake the controller when another program changes an active fan setting."""
+        with self.lock:
+            if self.closed or not self.controlled or self.api is None:
+                return False
+            for i, target in list(self.controlled.items()):
+                current = self.api.read(i)
+                if any(x["mode"] != 1 or int(x["level"]) != int(target) for x in current):
+                    return True
+            return False
 
     def close(self):
         with self.lock:
