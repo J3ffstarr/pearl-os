@@ -93,7 +93,7 @@ try {
             if ((Get-Date) -ge $deadline) {
                 throw "Strata did not become ready within 300 seconds; AI mode remains selected"
             }
-            if (-not $retried -and ((Get-Date) - $launchedAt).TotalSeconds -ge 30) {
+            if (-not $retried -and ((Get-Date) - $launchedAt).TotalSeconds -ge 60) {
                 $retried = $true
                 $loading = @(Get-Process -Name "strata-glimmer" -ErrorAction SilentlyContinue)
                 $controllers = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |

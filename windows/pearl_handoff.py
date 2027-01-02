@@ -341,7 +341,7 @@ class Handoff:
             "ok": True,
             "mode": self.mode(),
             "mining_flag": self.mode() == "mine",
-            "client_launch_needed": bool(getattr(self, "client_launch_needed", False) and self.mode() == "ai"),
+            "client_launch_needed": bool(getattr(self, "client_launch_needed", False) and self.mode() == "ai" and not serving),
             "model_loaded": bool(serving or ai.get("active")),
             "model_serving": serving,
             "mining": a.miner.is_running(),
@@ -601,10 +601,15 @@ class Handoff:
     def enforce_mining(self):
         """Compensate only for Hermes' override that makes its watchdog ignore mining mode."""
         a = self.a
-        if os.name != "nt" or self.mode() != "mine":
+        if os.name != "nt" or self.mode() != "mine" or self.lock.locked():
             return
         override = a.conf().get("HERMES_GPU_SWITCH_DISABLED_FILE") or "D:/hermes/gpu-switch.disabled"
         if not os.path.exists(override):
+            return
+        # Do the relatively slow process scan first, without holding the handoff
+        # lock, so a user's ai request is not rejected as a conflicting handoff.
+        port = strata_port(a.conf())
+        if not list_strata(port):
             return
         if not self.lock.acquire(blocking=False):
             return
@@ -612,7 +617,7 @@ class Handoff:
             with a.policy_lock:
                 if self.mode() != "mine":
                     return
-                procs = list_strata(strata_port(a.conf()))
+                procs = list_strata(port)
                 if procs:
                     log_event("handoff", "Hermes watchdog restarted Strata while gpu-switch.disabled ignores mining mode; stopping Strata to keep mining")
                     pids = {int(p["pid"]) for p in procs}
@@ -625,7 +630,8 @@ class Handoff:
     def request(self, action, client_launch=False):
         if action == "status":
             return 200, self.status()
-        if not self.lock.acquire(blocking=False):
+        # A brief background check must not cause a user's handoff to fail.
+        if not self.lock.acquire(timeout=3):
             return 409, {"ok": False, "error": "another AI handoff is in progress"}
         try:
             if os.name != "nt":
