@@ -247,3 +247,15 @@ pearl-fan.service (Nice=19) checks every 3 seconds, for each NVIDIA GPU, and set
 - **GET /api/miner/versions** and **POST /api/miner/version** (token-protected): download a specific SRBMiner-Multi
   version from its official GitHub release, verify SHA-256 (or record hash on first download with a warning if upstream
   publishes no checksum), keep versions side-by-side under /opt/pearl/srbminer/, switch active version, or revert.
+
+## Screen previews (not yet shipped)
+- DISPLAY_MODE=neon|matrix|retro|clock|graph|slideshow.
+- MATRIX_COLOR=green|red|blue; DISPLAY_SLIDESHOW_MODES=matrix,retro,clock,graph; DISPLAY_SLIDESHOW_SECONDS=15.
+- POST /api/display accepts {"mode":"matrix","matrix_color":"blue"}; either field may be sent alone.
+  Dashboard changes are stored in /var/lib/pearlos and do not rewrite pearl.conf or restart the miner.
+- Every mode includes a farm strip. The display polls /api/rig/farm-summary every 30 seconds using the rig's DASHBOARD_TOKEN.
+- On tty1 the display uses /dev/fb0 for truecolor and an embedded katakana font, falling back to the text console.
+  DISPLAY_BACKEND=auto|framebuffer|terminal; DISPLAY_FPS controls Matrix (default 4, range 1-8).
+- Tests: python3 sim/test_display_screens.py and python3 sim/test_display_screens.py --benchmark.
+- Dashboard controls remain staged until the screens are approved:
+  python3 sim/prepare-display-dashboard.py (add --apply when ready).

@@ -400,7 +400,8 @@ class Reporter:
         if not isinstance(settings, dict):
             return
         steps = [
-            ("display_mode", "/api/display", lambda v: {"mode": v} if v in ("neon", "matrix") else None),
+            ("display_mode", "/api/display", lambda v: {"mode": v} if v in ("neon", "matrix", "retro", "clock", "graph", "slideshow") else None),
+            ("matrix_color", "/api/display", lambda v: {"matrix_color": v} if v in ("green", "red", "blue") else None),
             ("fan", "/api/fan", lambda v: v if isinstance(v, dict) and v else None),
             ("oc", "/api/oc", lambda v: v if isinstance(v, dict) and v else None),
             ("sheet", "/api/sheet", lambda v: v if isinstance(v, dict) and v else None),

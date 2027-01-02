@@ -423,7 +423,7 @@ def fan_label(info):
 # miner is never touched. pearl.conf is NOT written by the API on purpose: the
 # watchdog restarts the miner whenever pearl.conf changes.
 MODE_FILE = os.environ.get("PEARL_DISPLAY_MODE_FILE", "/var/lib/pearlos/display-mode")
-MODES = ("neon", "matrix")
+MODES = ("neon", "matrix", "retro", "clock", "graph", "slideshow")
 MATRIX_FPS = 6.0
 STATS_EVERY = 3.0
 
@@ -789,6 +789,17 @@ def _on_hup(signum, frame):
     _WAKE["v"] = True
     _CONF_CACHE["t"] = 0.0
 
+def load_screens():
+    from importlib.machinery import SourceFileLoader
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-screens.py")
+    loader = SourceFileLoader("pearl_screens", path)
+    spec = importlib.util.spec_from_loader("pearl_screens", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
 def main():
     import signal
     neon_interval = max(0.5, float(os.environ.get("PEARL_DISPLAY_INTERVAL", "1")))  # ~1 fps
@@ -801,11 +812,16 @@ def main():
         force = "neon"
     try:
         signal.signal(signal.SIGHUP, _on_hup)
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     except Exception:
         pass
+    for arg in sys.argv[1:]:
+        if arg.startswith("--mode=") and _norm_mode(arg.split("=", 1)[1]):
+            force = _norm_mode(arg.split("=", 1)[1])
     ping_cache = {"v": None, "t": 0}
     frame = 0
     mode = None
+    runtime = load_screens().Runtime(__import__("types").SimpleNamespace(**globals()) )
     rain_anim = MatrixRain()
     stats = {"t": 0.0, "d": None}
     sys.stdout.write("\033[?25l\033[2J")
@@ -815,18 +831,42 @@ def main():
     try:
         while True:
             if not once and kb_f3_pressed():
+                runtime.close_output()
                 open_wifi_ui()
+                runtime.invalidate()
                 rain_anim.full = True
                 rain_anim.prev = []
                 stats["t"] = 0.0
             t0 = time.monotonic()
             new_mode = force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))
             if new_mode != mode:
+                runtime.set_mode(new_mode)
                 mode = new_mode
                 sys.stdout.write("\033[0m\033[2J\033[H")
                 rain_anim.full = True
                 rain_anim.prev = []
                 frame = 0
+            if os.environ.get("PEARL_DISPLAY_LEGACY") != "1":
+                try:
+                    runtime.draw(ping_cache)
+                except Exception as e:
+                    print("[pearl-display] render error:", type(e).__name__, str(e), file=sys.stderr)
+                    if once:
+                        raise
+                frame += 1
+                if once:
+                    break
+                interval = runtime.interval()
+                end = time.monotonic() + max(0.0, interval - (time.monotonic() - t0))
+                while time.monotonic() < end:
+                    if kb_wait(min(0.25, max(0.0, end - time.monotonic()))):
+                        runtime.close_output()
+                        open_wifi_ui()
+                        runtime.invalidate()
+                        break
+                    if (force or display_mode(conf_cached(30.0).get("DISPLAY_MODE"))) != mode:
+                        break
+                continue
             if mode == "matrix":
                 size = shutil.get_terminal_size((160, 45))
                 rain_anim.resize(max(20, size.columns), max(8, size.lines))
@@ -872,6 +912,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        runtime.close()
         kb_restore()
         sys.stdout.write("\033[?25h\033[0m\n")
 

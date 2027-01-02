@@ -467,11 +467,11 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
+            "display_mode": display_mode(), "matrix_color": matrix_color(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
-DISPLAY_MODES = ("neon", "matrix")
+DISPLAY_MODES = ("neon", "matrix", "retro", "clock", "graph", "slideshow")
 PEARLOS_VERSION_FILE = "/etc/pearl/version"
 
 def display_mode():
@@ -489,7 +489,7 @@ def display_mode():
 def set_display_mode(mode):
     mode = str(mode or "").strip().lower()
     if mode not in DISPLAY_MODES:
-        return 400, {"error": "mode must be neon or matrix"}
+        return 400, {"error": "mode must be neon, matrix, retro, clock, graph or slideshow"}
     try:
         os.makedirs(os.path.dirname(DISPLAY_MODE_FILE), exist_ok=True)
         tmp = DISPLAY_MODE_FILE + ".tmp"
@@ -502,6 +502,51 @@ def set_display_mode(mode):
     # nudge the display (it also re-reads the file every frame / 0.25 s)
     subprocess.run(["systemctl", "kill", "-s", "HUP", "pearl-display.service"], capture_output=True)
     return 200, {"ok": True, "display_mode": mode, "miner_restarted": False}
+
+MATRIX_COLOR_FILE = "/var/lib/pearlos/matrix-color"
+MATRIX_COLORS = ("green", "red", "blue")
+
+def matrix_color():
+    try:
+        with open(MATRIX_COLOR_FILE) as f:
+            color = f.read(32).strip().lower()
+        if color in MATRIX_COLORS:
+            return color
+    except OSError:
+        pass
+    c, _ = conf()
+    color = (c.get("MATRIX_COLOR") or "green").strip().lower()
+    return color if color in MATRIX_COLORS else "green"
+
+def set_display(body):
+    # Validate everything before writing either setting. Do not rewrite pearl.conf:
+    # changing that file restarts the miner.
+    if "mode" not in body and "matrix_color" not in body:
+        return 400, {"error": "mode or matrix_color required"}
+    mode = str(body.get("mode") or "").strip().lower() if "mode" in body else None
+    color = str(body.get("matrix_color") or "").strip().lower() if "matrix_color" in body else None
+    if mode is not None and mode not in DISPLAY_MODES:
+        return 400, {"error": "mode must be " + ", ".join(DISPLAY_MODES)}
+    if color is not None and color not in MATRIX_COLORS:
+        return 400, {"error": "matrix_color must be green, red or blue"}
+    if color is not None:
+        try:
+            os.makedirs(os.path.dirname(MATRIX_COLOR_FILE), exist_ok=True)
+            tmp = MATRIX_COLOR_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(color + "\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, MATRIX_COLOR_FILE)
+        except OSError as e:
+            return 500, {"error": f"could not save matrix color: {e}"}
+    if mode is not None:
+        status, result = set_display_mode(mode)
+    else:
+        subprocess.run(["systemctl", "kill", "-s", "HUP", "pearl-display.service"], capture_output=True)
+        status, result = 200, {"ok": True, "display_mode": display_mode(), "miner_restarted": False}
+    if status == 200:
+        result["matrix_color"] = matrix_color()
+    return status, result
 
 def pearlos_version():
     try:
@@ -778,7 +823,7 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(400, {"error": "invalid JSON"})
             if path == "/api/display":
-                code, res = set_display_mode(body.get("mode"))
+                code, res = set_display(body)
             elif path == "/api/fan":
                 code, res = set_fan(body)
             else:
