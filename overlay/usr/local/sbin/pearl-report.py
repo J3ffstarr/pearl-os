@@ -100,7 +100,7 @@ def lan_ip():
 
 
 def fix_clock():
-    """Treat the RTC as local time, matching Windows, and keep the configured timezone."""
+    """Keep the RTC in UTC (Windows is set to read it as UTC too) and keep the configured timezone."""
     try:
         c = conf()
         tz = (c.get("TIMEZONE") or "America/Edmonton").strip() or "America/Edmonton"
@@ -114,30 +114,31 @@ def fix_clock():
                 os.replace(tmp, "/etc/localtime")
             except OSError:
                 pass
+        # Mark the RTC as UTC before reading it.
+        try:
+            adj = "/etc/adjtime"
+            if os.path.exists(adj):
+                lines = open(adj, encoding="utf-8", errors="replace").read().splitlines()
+                if len(lines) >= 3 and lines[2].strip() == "LOCAL":
+                    lines[2] = "UTC"
+                    open(adj, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+                elif len(lines) < 3:
+                    open(adj, "w", encoding="utf-8").write("0.0 0 0.0\n0\nUTC\n")
+            else:
+                open(adj, "w", encoding="utf-8").write("0.0 0 0.0\n0\nUTC\n")
+        except OSError:
+            pass
         for cmd in (
+            ["hwclock", "--utc", "--hctosys"],
             ["timedatectl", "set-timezone", tz],
-            ["timedatectl", "set-local-rtc", "1"],
+            # --adjust-system-clock: take system time from the RTC instead of writing the RTC.
+            ["timedatectl", "set-local-rtc", "0", "--adjust-system-clock"],
             ["timedatectl", "set-ntp", "true"],
         ):
             try:
                 subprocess.run(cmd, capture_output=True, timeout=10)
             except Exception:
                 pass
-        try:
-            adj = "/etc/adjtime"
-            if os.path.exists(adj):
-                lines = open(adj, encoding="utf-8", errors="replace").read().splitlines()
-                if len(lines) >= 3 and lines[2].strip() == "UTC":
-                    lines[2] = "LOCAL"
-                    open(adj, "w", encoding="utf-8").write("\n".join(lines) + "\n")
-            else:
-                open(adj, "w", encoding="utf-8").write("0.0 0 0.0\n0\nLOCAL\n")
-        except OSError:
-            pass
-        try:
-            subprocess.run(["hwclock", "--localtime", "--hctosys"], capture_output=True, timeout=10)
-        except Exception:
-            pass
         try:
             subprocess.run(["systemctl", "enable", "--now", "systemd-timesyncd"], capture_output=True, timeout=10)
         except Exception:

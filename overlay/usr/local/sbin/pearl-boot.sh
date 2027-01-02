@@ -32,8 +32,9 @@ if [ -n "$W" ]; then
 fi
 TZ_=$(cfg TIMEZONE); [ -n "$TZ_" ] && [ -f "/usr/share/zoneinfo/$TZ_" ] && ln -sf "/usr/share/zoneinfo/$TZ_" /etc/localtime
 
-# Windows keeps the hardware clock in local time. If Linux treats the RTC as UTC,
-# the displayed time is behind by the timezone offset.
+# The hardware clock (RTC) is kept in UTC, and Windows is set to read the RTC as
+# UTC too (RealTimeIsUniversal=1). If Linux treated the RTC as local time it would
+# write local time into the RTC, and Windows would then be off by the UTC offset.
 pearl_fix_clock() {
   local tz
   tz=$(cfg TIMEZONE)
@@ -42,18 +43,20 @@ pearl_fix_clock() {
     ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
     echo "$tz" > /etc/timezone 2>/dev/null || true
   fi
-  if command -v timedatectl >/dev/null 2>&1; then
-    timeout 10 timedatectl set-timezone "$tz" >/dev/null 2>&1 || true
-    timeout 10 timedatectl set-local-rtc 1 >/dev/null 2>&1 || true
-    timeout 10 timedatectl set-ntp true >/dev/null 2>&1 || true
-  fi
+  # Mark the RTC as UTC before touching it, so hwclock reads it as UTC.
   if [ -f /etc/adjtime ]; then
-    grep -qx UTC /etc/adjtime && sed -i 's/^UTC$/LOCAL/' /etc/adjtime
+    grep -qx LOCAL /etc/adjtime && sed -i 's/^LOCAL$/UTC/' /etc/adjtime
   else
-    printf '0.0 0 0.0\n0\nLOCAL\n' > /etc/adjtime
+    printf '0.0 0 0.0\n0\nUTC\n' > /etc/adjtime
   fi
   if command -v hwclock >/dev/null 2>&1; then
-    timeout 10 hwclock --localtime --hctosys >/dev/null 2>&1 || true
+    timeout 10 hwclock --utc --hctosys >/dev/null 2>&1 || true
+  fi
+  if command -v timedatectl >/dev/null 2>&1; then
+    timeout 10 timedatectl set-timezone "$tz" >/dev/null 2>&1 || true
+    # --adjust-system-clock: take system time from the RTC instead of writing the RTC.
+    timeout 10 timedatectl set-local-rtc 0 --adjust-system-clock >/dev/null 2>&1 || true
+    timeout 10 timedatectl set-ntp true >/dev/null 2>&1 || true
   fi
   timeout 10 systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
 }
