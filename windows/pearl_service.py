@@ -107,6 +107,19 @@ class PearlWindowsAgent:
         self.handoff_transition = False
         self.miner.ai_hold_check = lambda: self.rt.get("handoff_mode") == "ai" or self.handoff_transition
         self.handoff = pearl_handoff.Handoff(self)
+        self.safety = None
+        self._sync_context = threading.local()
+
+    def enable_safety(self):
+        import pearl_gpu
+        from pearl_safety import SafetyWatchdog, ensure_config
+        try:
+            ensure_config()
+        except OSError as e:
+            log_event("safety-err", f"could not add safety defaults to pearl.conf; using default limits: {e}")
+        self.safety = SafetyWatchdog(self)
+        self.miner.safety = self.safety
+        pearl_gpu.safety_controller = self.safety
 
     def conf(self):
         return load_conf()
@@ -252,7 +265,7 @@ class PearlWindowsAgent:
             "pool": pool_url,
             "pool_connected": pool_connected,
             "pool_status": pool_status,
-            "miner_service": "active" if miner_running else ("paused" if self.miner.paused else "inactive"),
+            "miner_service": "active" if miner_running else ("paused" if self.miner.paused or (self.safety and self.safety.blocked()) else "inactive"),
             "miner_api": miner_api_ok,
             "miner_version": f"SRBMiner-Multi {mver}",
             "miner_versions": {"active": mver, "installed": [mver]},
@@ -276,8 +289,11 @@ class PearlWindowsAgent:
             "signed_updates": True,
             "force_mining": bool(self.rt.get("force_mining", False)),
             "handoff_mode": self.rt.get("handoff_mode") or "auto",
-            "mining_paused": self.miner.paused,
-            "pause_reason": self.miner.pause_reason if self.miner.paused else None,
+            "mining_paused": self.miner.paused or bool(self.safety and self.safety.blocked()),
+            "pause_reason": (self.safety.message() if self.safety and self.safety.blocked()
+                             and self.rt.get("handoff_mode") != "ai"
+                             else (self.miner.pause_reason if self.miner.paused else None)),
+            "safety": self.safety.status() if self.safety else None,
             "gpu_sharing": gs,
             "dual_boot": {"can_switch_to": "pearlos-linux"},
             "active_sheet": sheet if sheet else None,
@@ -289,6 +305,35 @@ class PearlWindowsAgent:
         body = body if isinstance(body, dict) else {}
         if (method, path) not in ALLOWED_COMMANDS:
             return 400, {"error": f"command not allowed: {method} {path}"}
+
+        from pearl_safety import contains_limits
+        safety = getattr(self, "safety", None)
+        if contains_limits(body):
+            log_event("safety", f"rejected API change to hard safety limits via {path}")
+            return 403, {"ok": False, "error": "Safety limits can only be changed in pearl.conf"}
+
+        if safety is not None:
+            syncing = getattr(self._sync_context, "active", False)
+            manual_resume = (path == "/api/gpu-sharing" and body.get("manual_pause") is False
+                             and (self.rt.get("gpu_sharing") or {}).get("manual_pause") and safety.blocked())
+            if path in ("/api/miner/start", "/api/miner/restart") or manual_resume:
+                if syncing:
+                    if safety.blocked():
+                        return 409, {"ok": False, "error": safety.message(), "safety": safety.status()}
+                elif safety.blocked():
+                    with self.policy_lock:
+                        code, msg = safety.manual_reset()
+                        if code != 200:
+                            return code, {"ok": False, "error": msg, "safety": safety.status()}
+                        if path == "/api/miner/restart":
+                            if not self.miner.paused and self.rt.get("handoff_mode") != "ai":
+                                self.miner.desired_running = True
+                                if not self.miner.is_running():
+                                    ok, start_msg = self.miner.start()
+                                    if not ok:
+                                        return 500, {"ok": False, "error": start_msg}
+                            return 200, {"ok": True, "message": "GPU safety cleared; miner restart requested",
+                                         "safety": safety.status()}
 
         if path == "/api/force-mining":
             enabled = body.get("enabled")
@@ -333,7 +378,7 @@ class PearlWindowsAgent:
                 log_event("config-err", f"could not save OC to pearl.conf: {e}")
             with self.policy_lock:
                 # Never apply mining overclocks while the GPU belongs to AI.
-                if self.rt.get("handoff_mode") == "ai" or self.miner.paused:
+                if self.rt.get("handoff_mode") == "ai" or self.miner.paused or (self.safety and self.safety.blocked()):
                     res = {"ok": True, "note": "OC saved; it will apply when mining starts",
                            "effective": _effective_oc(self.conf(), query_gpus(), oc)}
                 else:
@@ -457,7 +502,11 @@ class PearlWindowsAgent:
                 continue
             payload = builder(settings[key])
             if payload:
-                code, _ = self.handle_command("POST", path, payload)
+                self._sync_context.active = True
+                try:
+                    code, _ = self.handle_command("POST", path, payload)
+                finally:
+                    self._sync_context.active = False
                 log_event("sync", f"shared_config rev={rev} {key} -> {code}")
         save_json(self.rev_file, {"revision": rev, "applied_at": time.time()})
         return True
@@ -702,6 +751,8 @@ def main():
     except Exception as e:
         log_event("config-err", f"could not migrate pearl.conf; new GPU-sharing rules still apply: {e}")
     agent = PearlWindowsAgent(run_miner=not args.no_miner)
+    if os.name == "nt" and not args.no_miner and not args.once:
+        agent.enable_safety()
     if args.once:
         agent.report_once()
         return
@@ -747,6 +798,8 @@ def main():
         except Exception as e:
             log_event("handoff-err", f"could not restore Strata task at startup: {e}")
 
+    if agent.safety is not None:
+        threading.Thread(target=agent.safety.run, name="pearl-safety", daemon=True).start()
     threading.Thread(target=migrate_handoff, daemon=True).start()
     threading.Thread(target=agent.supervisor_loop, daemon=True).start()
     threading.Thread(target=agent.reporter_loop, daemon=True).start()

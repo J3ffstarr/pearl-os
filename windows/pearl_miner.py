@@ -321,6 +321,9 @@ class MinerManager:
     def start(self):
         with self.lock:
             self.desired_running = True
+            safety = getattr(self, "safety", None)
+            if safety is not None and safety.blocked():
+                return False, safety.message()
             hold = getattr(self, "ai_hold_check", None)
             if hold and hold():
                 return False, "mining paused: handed over to AI (Strata)"
@@ -340,6 +343,11 @@ class MinerManager:
 
     def _start(self):
         cleanup_windows_miners()
+        safety = getattr(self, "safety", None)
+        if safety is not None:
+            ok, msg = safety.before_start()
+            if not ok:
+                return False, msg
         conf = self.get_conf()
         st = self.get_state()
         ver = str(st.get("miner_version") or conf.get("SRBMINER_VERSION") or SRBMINER_DEFAULT_VERSION)
@@ -412,6 +420,9 @@ class MinerManager:
 
     def restart(self):
         with self.lock:
+            safety = getattr(self, "safety", None)
+            if safety is not None and safety.blocked():
+                return False, safety.message()
             self.stop(reset_gpu_clocks=False)
             self.restart_failures = 0
             self.retry_at = 0.0

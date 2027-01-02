@@ -20,6 +20,14 @@ SRBMINER_MD5=cbffb26388996e11d855a3b3fb349198
 PROFILE=auto
 HARD_MAX_POWER=450
 
+# ---- GPU safety (edit only in this file; API changes are rejected) ----
+HARD_MAX_TEMP=85
+HARD_MAX_MEM_TEMP=105
+HARD_MIN_FAN=30
+# A fan reading 0% at or above this core temperature triggers a safety trip.
+SAFETY_FAN_HOT_TEMP=65
+
+
 # ---- GPU Sharing (AI first: pause while a model server is loaded) ----
 # Pause when a model server is running and total VRAM minus SRBMiner's VRAM exceeds this.
 # Hermes desktop app and GUI/graphics clients are ignored.

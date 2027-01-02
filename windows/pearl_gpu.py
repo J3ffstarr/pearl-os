@@ -5,6 +5,8 @@ import math
 import os
 import re
 import subprocess
+import threading
+from functools import wraps
 
 from pearl_common import log_event
 
@@ -147,6 +149,19 @@ def _effective_oc(conf, gpus, oc_override=None):
     }
 
 
+gpu_control_lock = threading.RLock()
+safety_controller = None
+
+
+def _gpu_synchronized(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with gpu_control_lock:
+            return fn(*args, **kwargs)
+    return wrapped
+
+
+@_gpu_synchronized
 def apply_oc(conf, oc_override=None):
     """Apply power limits and locked clocks via nvidia-smi, clamping to HARD_MAX_POWER."""
     gpus = query_gpus()
@@ -154,7 +169,7 @@ def apply_oc(conf, oc_override=None):
         return {"ok": False, "applied": [], "note": "no NVIDIA GPUs detected"}
     eff = _effective_oc(conf, gpus, oc_override)
     if eff["profile"] == "none":
-        return {"ok": True, "applied": [], "effective": eff, "note": "PROFILE=none"}
+        return _apply_safety_cap_without_profile(gpus)
 
     hard_max = str(conf.get("HARD_MAX_POWER") or "").strip()
     applied = []
@@ -168,6 +183,9 @@ def apply_oc(conf, oc_override=None):
                     cap_int = int(round(float(cap)))
                     if cap_int > 0 and pl_int > cap_int:
                         pl_int = cap_int
+                safety = safety_controller
+                if safety is not None and safety.state.get("cap"):
+                    pl_int = min(pl_int, int(safety.state["cap"]))
                 rc, _, err = _run_smi(["-i", str(i), "-pl", str(pl_int)])
                 applied.append(f"gpu{i}:pl={pl_int}W" + ("" if rc == 0 else f"({err.strip()[:40]})"))
             except ValueError:
@@ -189,6 +207,21 @@ def apply_oc(conf, oc_override=None):
 
     log_event("oc", "applied " + ", ".join(applied[:6]))
     return {"ok": True, "applied": applied, "effective": eff}
+
+
+def _apply_safety_cap_without_profile(gpus):
+    safety = safety_controller
+    if safety is not None and safety.state.get("cap"):
+        cap = int(safety.state["cap"])
+        for i, g in enumerate(gpus):
+            try:
+                current = float(g.get("plimit") or 0)
+            except ValueError:
+                current = 0
+            if not current or current > cap:
+                _run_smi(["-i", str(i), "-pl", str(cap)])
+    return {"ok": True, "applied": [], "effective": _effective_oc({"PROFILE": "none"}, gpus, {"profile": "none"}),
+            "note": "PROFILE=none"}
 
 
 def reset_windows_clock_offsets(gpu_count=1, targets=None):

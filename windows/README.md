@@ -52,3 +52,13 @@ v2027.01.01-win5 also resets the Windows GPU core and memory clock offsets appli
 Use **Force Mining** on the 3dbrick dashboard card, its detail page, or the tray menu to keep the rig in mining mode. The setting persists across restarts. While it is enabled, `ai` requests return HTTP 409 and are logged. `/api/stats`, `/healthz`, and the authenticated `/api/ai-handoff/status` report `force_mining`. Disabling Force Mining restores automatic AI-first GPU sharing.
 
 The tray starts at Windows logon through the HKLM Run value `PearlOSTray`, replacing the old scheduled task. It shows mining notifications and a coloured status icon. The tray menu can enable an optional always-on-top hashrate widget. Saved GPU tuning is written to both the runtime state and `pearl.conf`.
+
+## v2027.01.02-win10: GPU safety watchdog
+
+The SYSTEM agent polls GPU temperature and fan readings every 5 seconds. A trip occurs when the core reaches HARD_MAX_TEMP (default 85 C), memory temperature reaches HARD_MAX_MEM_TEMP (default 105 C, if readable), or a fan reads 0% at or above SAFETY_FAN_HOT_TEMP (default 65 C). The watchdog lowers the power limit to 400 W, then 350 W after 10 seconds if the fault remains, and stops mining if it is still present 10 seconds later. Safety stops are logged and shown in the dashboard and as a tray notification. They override Force Mining.
+
+Saved mining settings resume after 5 continuous minutes at or below each temperature limit minus 10 C. If AI owns the GPU, mining stays paused. On the third trip within a rolling hour that requires a stop, mining remains stopped until an explicit start or restart after the GPU is safe. The state survives agent restarts. Three consecutive sensor read failures are also treated as a fault.
+
+Edit these limits only in C:/ProgramData/PearlOS/pearl.conf. The agent adds missing defaults without changing existing values and rejects API requests that try to change hard limits.
+
+Windows monitors fans but does not take control of them, avoiding conflicts with ASUS Armoury Crate, ASUS Fan Control, MSI Afterburner, and the GPU's automatic fan curve. A hot GPU fan below HARD_MIN_FAN (default 30%) but above 0% produces a warning.

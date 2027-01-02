@@ -111,6 +111,7 @@ $colors = @{
     mining  = [System.Drawing.Color]::FromArgb(40, 220, 110)
     ai      = [System.Drawing.Color]::FromArgb(255, 190, 40)
     paused  = [System.Drawing.Color]::FromArgb(255, 145, 40)
+    safety = [System.Drawing.Color]::FromArgb(255, 55, 90)
     stopped = [System.Drawing.Color]::FromArgb(245, 75, 90)
     offline = [System.Drawing.Color]::FromArgb(145, 145, 160)
 }
@@ -360,7 +361,11 @@ function Update-PearlStatus {
         $s = Invoke-RestMethod -Uri "http://127.0.0.1:8080/api/stats" -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
         $script:stats = $s
         $reason = [string]$s.pause_reason
-        if ($s.mining_paused) {
+        $watchdog = $null
+        if ($s.safety -and $s.safety.watchdog) { $watchdog = $s.safety.watchdog }
+        if ($watchdog -and $watchdog.stopped -and $s.handoff_mode -ne "ai") {
+            $next = "safety"
+        } elseif ($s.mining_paused) {
             if ($s.handoff_mode -eq "ai" -or $reason -match '(?i)AI|Strata|model') { $next = "ai" }
             else { $next = "paused" }
         } elseif ($s.miner_service -eq "active" -and ((Number-Value $s.total_hashrate) -gt 0)) {
@@ -383,6 +388,7 @@ function Update-PearlStatus {
             mining = "Mining"
             starting = "Starting miner"
             ai = "Paused for AI"
+            safety = "Stopped for GPU safety"
             paused = "Mining paused"
             stopped = "Mining stopped"
         }
@@ -401,10 +407,18 @@ function Update-PearlStatus {
             if ($script:pending -eq $next) { $script:pendingCount++ }
             else { $script:pending = $next; $script:pendingCount = 1 }
             $needed = if ($next -eq "stopped") { 3 } else { 1 }
+            if ($watchdog -and $watchdog.stopped) {
+                $safetyId = if ($watchdog.last_event) { [string]$watchdog.last_event.id } else { [string]$watchdog.reason }
+                if ($script:safetyNotified -ne $safetyId) {
+                    Show-PearlToast "PearlOS: mining stopped for GPU safety" ([string]$watchdog.message)
+                    $script:safetyNotified = $safetyId
+                }
+            }
             if ($script:pendingCount -ge $needed -and $script:notified -ne $next) {
                 switch ($next) {
                     "mining" { Show-PearlToast "PearlOS: mining started" ("3DBRICK is mining at $rateText, {0:N0} W." -f $power) }
                     "ai" { Show-PearlToast "PearlOS: mining paused for AI" $(if ($reason) { $reason } else { "The GPU is now available to local AI." }) }
+                    "safety" { }
                     "paused" { Show-PearlToast "PearlOS: mining stopped" $(if ($reason) { "Mining paused: $reason" } else { "Mining was paused." }) }
                     "stopped" { Show-PearlToast "PearlOS: mining stopped" "3DBRICK is no longer mining." }
                 }

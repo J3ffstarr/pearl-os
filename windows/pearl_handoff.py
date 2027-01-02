@@ -348,6 +348,7 @@ class Handoff:
             "model_loaded": bool(serving or ai.get("active")),
             "model_serving": serving,
             "mining": a.miner.is_running(),
+            "safety_stopped": bool(getattr(a, "safety", None) and a.safety.blocked()),
             "paused": bool(a.miner.paused),
             "pause_reason": a.miner.pause_reason if a.miner.paused else None,
             "total_vram_mb": ai.get("total_vram_mb"),
