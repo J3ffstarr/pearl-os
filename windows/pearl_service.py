@@ -301,15 +301,30 @@ class PearlWindowsAgent:
             return (200 if ok else 500), {"ok": ok, "message": msg}
 
         if path == "/api/oc":
+            from pearl_gpu import normalize_oc, reset_windows_clock_offsets, _effective_oc
+            changes = normalize_oc(body)
             with self.lock:
-                oc = dict(self.rt.get("oc") or {})
-                oc.update(body)
+                oc = normalize_oc(self.rt.get("oc") or {})
+                oc.update(changes)
                 self.rt["oc"] = oc
             self.save_runtime()
-            res = apply_oc(self.conf(), oc)
-            if self.run_miner and self.miner.is_running() and any(k in body for k in ("core_offset", "mem_offset", "profile")):
-                self.miner.restart()
-            return 200, {"ok": True, "message": "OC applied", "oc": res}
+            with self.policy_lock:
+                # Never apply mining overclocks while the GPU belongs to AI.
+                if self.rt.get("handoff_mode") == "ai" or self.miner.paused:
+                    res = {"ok": True, "note": "OC saved; it will apply when mining starts",
+                           "effective": _effective_oc(self.conf(), query_gpus(), oc)}
+                else:
+                    res = apply_oc(self.conf(), oc)
+                    if self.run_miner and self.miner.is_running() and any(k in changes for k in ("core_offset", "mem_offset", "profile")):
+                        if os.name == "nt":
+                            eff = _effective_oc(self.conf(), query_gpus(), oc)
+                            if eff["profile"] != "none":
+                                reset_windows_clock_offsets(len(query_gpus()) or 1, targets=eff)
+                            else:
+                                reset_windows_clock_offsets(len(query_gpus()) or 1)
+                        else:
+                            self.miner.restart()
+            return 200, {"ok": True, "message": "OC saved", "oc": res}
 
         if path == "/api/display":
             mode = str(body.get("mode") or "").strip().lower()

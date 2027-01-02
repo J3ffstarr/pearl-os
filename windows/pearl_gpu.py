@@ -63,8 +63,30 @@ def _nth(val, i):
     return parts[i] if i < len(parts) else ""
 
 
+OC_FIELDS = ("power_limit", "lock_core_clock", "lock_mem_clock", "core_offset", "mem_offset")
+
+
+def normalize_oc(body):
+    """Accept both flat settings and the dashboard's per-GPU payload."""
+    if not isinstance(body, dict):
+        return {}
+    out = {k: v for k, v in body.items() if k != "gpus"}
+    gpus = body.get("gpus")
+    if isinstance(gpus, list):
+        ordered = sorted((g for g in gpus if isinstance(g, dict)), key=lambda g: int(g.get("index", 0) or 0))
+        for key in OC_FIELDS:
+            if any(g.get(key) is not None for g in ordered):
+                values = [str(g.get(key, "")) if g.get(key) is not None else "" for g in ordered]
+                out[key] = values[0] if len(set(values)) == 1 else ",".join(values)
+    return out
+
+
+def _saved(value):
+    return "" if value is None else str(value)
+
+
 def _effective_oc(conf, gpus, oc_override=None):
-    oc = dict(oc_override or {})
+    oc = normalize_oc(oc_override or {})
     profile = str(oc.get("profile") or conf.get("PROFILE") or "auto").strip().lower()
     pl = oc.get("power_limit") if oc.get("power_limit") is not None else conf.get("POWER_LIMIT", "")
     lc = oc.get("lock_core_clock") if oc.get("lock_core_clock") is not None else conf.get("LOCK_CORE_CLOCK", "")
@@ -117,11 +139,11 @@ def _effective_oc(conf, gpus, oc_override=None):
 
     return {
         "profile": profile,
-        "power_limit": str(pl or ""),
-        "lock_core_clock": str(lc or ""),
-        "lock_mem_clock": str(lm or ""),
-        "core_offset": str(co or ""),
-        "mem_offset": str(mo or ""),
+        "power_limit": _saved(pl),
+        "lock_core_clock": _saved(lc),
+        "lock_mem_clock": _saved(lm),
+        "core_offset": _saved(co),
+        "mem_offset": _saved(mo),
     }
 
 
@@ -151,20 +173,26 @@ def apply_oc(conf, oc_override=None):
             except ValueError:
                 pass
         lc = _nth(eff["lock_core_clock"], i)
-        if lc and lc != "0":
+        if lc and float(lc) != 0:
             rc, _, err = _run_smi(["-i", str(i), "-lgc", str(int(round(float(lc))))])
             applied.append(f"gpu{i}:lgc={lc}" + ("" if rc == 0 else f"({err.strip()[:40]})"))
+        elif lc:
+            rc, _, err = _run_smi(["-i", str(i), "-rgc"])
+            applied.append(f"gpu{i}:core=unlocked" + ("" if rc == 0 else f"({err.strip()[:40]})"))
         lm = _nth(eff["lock_mem_clock"], i)
-        if lm and lm != "0":
+        if lm and float(lm) != 0:
             rc, _, err = _run_smi(["-i", str(i), "-lmc", str(int(round(float(lm))))])
             applied.append(f"gpu{i}:lmc={lm}" + ("" if rc == 0 else f"({err.strip()[:40]})"))
+        elif lm:
+            rc, _, err = _run_smi(["-i", str(i), "-rmc"])
+            applied.append(f"gpu{i}:memory=unlocked" + ("" if rc == 0 else f"({err.strip()[:40]})"))
 
     log_event("oc", "applied " + ", ".join(applied[:6]))
     return {"ok": True, "applied": applied, "effective": eff}
 
 
-def reset_windows_clock_offsets(gpu_count=1):
-    """Clear SRBMiner clock offsets, which persist when Windows terminates the miner."""
+def reset_windows_clock_offsets(gpu_count=1, targets=None):
+    """Clear or set clock offsets. Resetting ensures AI never inherits mining offsets."""
     if os.name != "nt":
         return
     import ctypes as c
@@ -206,19 +234,28 @@ def reset_windows_clock_offsets(gpu_count=1):
                     log_event("oc-err", f"gpu{i}: could not read {label} clock offset: NVML {rc}")
                     continue
                 previous = v.clk
-                if previous == 0:
+                desired = 0
+                if targets is not None:
+                    requested = _nth(targets.get("core_offset" if kind == 0 else "mem_offset", ""), i)
+                    if requested == "":
+                        continue
+                    desired = int(round(float(requested)))
+                    desired = max(v.min, min(v.max, desired))
+                if previous == desired:
                     continue
-                v.clk = 0
+                v.clk = desired
                 rc = nvml.nvmlDeviceSetClockOffsets(h, c.byref(v))
                 check = ClockOffsets()
                 check.version = v.version
                 check.type = kind
                 check.pstate = 0
                 read_rc = nvml.nvmlDeviceGetClockOffsets(h, c.byref(check))
-                if rc or read_rc or check.clk != 0:
-                    log_event("oc-err", f"gpu{i}: failed to reset {label} clock offset from {previous} MHz (set={rc}, read={read_rc}, current={check.clk})")
-                else:
+                if rc or read_rc or check.clk != desired:
+                    log_event("oc-err", f"gpu{i}: failed to set {label} clock offset from {previous} to {desired} MHz (set={rc}, read={read_rc}, current={check.clk})")
+                elif targets is None:
                     log_event("oc", f"gpu{i}: reset {label} clock offset from {previous} MHz to 0 for AI")
+                else:
+                    log_event("oc", f"gpu{i}: set {label} clock offset from {previous} MHz to {desired} MHz")
     except Exception as e:
         log_event("oc-err", f"could not reset GPU clock offsets: {e}")
     finally:
