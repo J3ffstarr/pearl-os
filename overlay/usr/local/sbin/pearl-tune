@@ -43,6 +43,10 @@ SETTLE = int(os.environ.get("TUNE_SETTLE_SECONDS", "40"))
 SAMPLE = int(os.environ.get("TUNE_SAMPLE_SECONDS", "60"))
 VERIFY = int(os.environ.get("TUNE_VERIFY_SECONDS", "300"))
 MIN_GAIN = 0.01          # a trial must beat the current best efficiency by 1 %
+COOL_CORE = float(os.environ.get("TUNE_COOL_CORE", "65"))  # keep cores at or under about 65 C
+HR_NOISE = 0.985         # a trial may not lose more than 1.5 % of the card's baseline hashrate
+CONSERVATIVE_BUS = "06:00.0"   # Bottom Rig GPU2: fan reads 0 %, tune with a lower power limit
+CONSERVATIVE_PL = 140.0
 PL_FLOOR = {"3060": 100, "3070": 110, "3080": 150, "3090": 200, "4090": 280}
 CORE_STEPS = (-120, -60, 60, 120)
 MEM_STEPS = (-200, 200, 400)
@@ -187,6 +191,7 @@ def miner():
         s = a.get("shares") or {}
         acc += int(fnum(s.get("accepted")) or 0)
         rej += int(fnum(s.get("rejected")) or 0)
+        rej += int(fnum(s.get("invalid")) or 0)
     return {"per_gpu": per, "accepted": acc, "rejected": rej, "uptime": d.get("mining_time")}
 
 
@@ -206,6 +211,24 @@ def power_cap(lim, i, name):
         if v:
             return v
     return 450.0 if "4090" in name else 220.0
+
+
+def rig_role():
+    c = read_conf()
+    w = (c.get("WORKER_NAME") or "").strip().upper().replace("-", "_")
+    try:
+        host = os.uname().nodename.upper().replace("-", "_")
+    except Exception:
+        host = ""
+    if w in ("BOTTOM_RIG",) or host == "BOTTOM_RIG":
+        return "bottom"
+    if w in ("TOP_RIG",) or host == "TOP_RIG":
+        return "top"
+    return "other"
+
+
+def is_conservative(g):
+    return rig_role() == "bottom" and norm_bus(g.get("bus")) == CONSERVATIVE_BUS
 
 
 def power_floor(name):
@@ -337,6 +360,9 @@ def measure(i, lim, seconds, label):
         if m0 and m.get("uptime") is not None and m0.get("uptime") is not None and m["uptime"] < m0["uptime"]:
             bad = "miner restarted during the trial"
             break
+        if g["temp"] is not None and g["temp"] > COOL_CORE:
+            bad = f"core {g['temp']:.0f}C above the {COOL_CORE:.0f}C tuning target"
+            break
         if g["temp"] is not None and g["temp"] >= lim["max_temp"] - 5:
             bad = f"core {g['temp']:.0f}C near limit {lim['max_temp']:.0f}C"
             break
@@ -399,12 +425,24 @@ def tune_card(g, base_set, lim, st):
         return {"ok": False, "reason": "baseline failed: " + str(base.get("reason")), "settings": base_set}
     best, best_set, tried = dict(base), dict(cur), [{"settings": dict(cur), "result": base}]
 
+    careful = is_conservative(g)
+    if careful:
+        log(f"GPU {i} ({g['bus']}): conservative tune, power limit capped at {CONSERVATIVE_PL:.0f} W")
+
     def attempt(new, label):
         nonlocal best, best_set
+        if careful and new.get("power_limit") and float(new["power_limit"]) > CONSERVATIVE_PL:
+            log(f"GPU {i} {label}: skipped, conservative cap {CONSERVATIVE_PL:.0f} W")
+            return "skip"
         r = trial(i, new, lim, label, st)
         tried.append({"settings": dict(new), "result": r})
         if STOP:
             return None
+        if (r.get("ok") and base.get("hashrate_hs") and r.get("hashrate_hs")
+                and r["hashrate_hs"] < base["hashrate_hs"] * HR_NOISE and not careful):
+            log(f"GPU {i} {label}: hashrate {r['hashrate_hs']/1e12:.2f} TH/s is below baseline "
+                f"{base['hashrate_hs']/1e12:.2f} TH/s by more than noise")
+            r = dict(r, ok=False, reason="hashrate dropped beyond noise")
         if better(r, best):
             best, best_set = dict(r), dict(new)
             return True
@@ -419,11 +457,14 @@ def tune_card(g, base_set, lim, st):
         p = pl - 10
         while p >= floor and not STOP:
             res = attempt(dict(best_set, power_limit=p), f"power limit {int(p)} W")
+            if res == "skip":
+                p -= 10
+                continue
             if not res:
                 break
             improved = True
             p -= 10
-        if not improved and not STOP and pl + 10 <= power_cap(lim, i, g["name"]):
+        if not improved and not STOP and not careful and pl + 10 <= power_cap(lim, i, g["name"]):
             attempt(dict(best_set, power_limit=pl + 10), f"power limit {int(pl + 10)} W")
     # 3. core lock
     core = best_set.get("lock_core_clock") or g.get("core_clock")
@@ -443,8 +484,19 @@ def tune_card(g, base_set, lim, st):
             mclk = int(mem + d)
             if 3000 <= mclk <= 11000:
                 attempt(dict(best_set, lock_mem_clock=mclk), f"memory lock {mclk} MHz")
+    if careful and not STOP:
+        cur_pl = best_set.get("power_limit") or pl
+        if cur_pl and float(cur_pl) > CONSERVATIVE_PL:
+            r = trial(i, dict(best_set, power_limit=CONSERVATIVE_PL), lim, f"conservative power limit {CONSERVATIVE_PL:.0f} W", st)
+            tried.append({"settings": dict(best_set, power_limit=CONSERVATIVE_PL), "result": r})
+            if r.get("ok") and r.get("hashrate_hs") and base.get("hashrate_hs") and r["hashrate_hs"] >= base["hashrate_hs"] * 0.97:
+                best, best_set = dict(r), dict(best_set, power_limit=CONSERVATIVE_PL)
+                log(f"GPU {i}: conservative power limit {CONSERVATIVE_PL:.0f} W kept")
+            else:
+                log(f"GPU {i}: conservative power limit not kept: {r.get('reason') or 'hashrate loss'}")
     apply(i, best_set)
-    return {"ok": True, "baseline": base, "best": best, "settings": best_set, "before": base_set, "tried": len(tried)}
+    return {"ok": True, "baseline": base, "best": best, "settings": best_set, "before": base_set, "tried": len(tried),
+            "conservative": careful}
 
 
 def save_profiles(final):
@@ -538,6 +590,8 @@ def run(only=None):
             problem = "rejected shares"
             break
         for g in gpus():
+            if g["temp"] is not None and g["temp"] > COOL_CORE + 1:
+                problem = f"GPU {g['index']} core {g['temp']:.0f}C above the {COOL_CORE:.0f}C tuning target"
             if g["temp"] is not None and g["temp"] >= lim["max_temp"] - 3:
                 problem = f"GPU {g['index']} core {g['temp']:.0f}C"
             if g["mem_temp"] is not None and g["mem_temp"] >= lim["max_mem_temp"] - 3:
