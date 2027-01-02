@@ -18,7 +18,7 @@ ALLOWED = {
     ("POST", "/api/oc"): 120, ("POST", "/api/miner/restart"): 30, ("POST", "/api/miner/start"): 20,
     ("POST", "/api/miner/stop"): 20, ("POST", "/api/os/switch"): 30, ("POST", "/api/display"): 15,
     ("POST", "/api/fan"): 15, ("POST", "/api/update"): 20, ("POST", "/api/sheet"): 30,
-    ("POST", "/api/miner/version"): 180, ("POST", "/api/safety/ack"): 15, ("POST", "/api/safety/revert"): 30,
+    ("POST", "/api/miner/version"): 180, ("POST", "/api/tune"): 30, ("POST", "/api/safety/ack"): 15, ("POST", "/api/safety/revert"): 30,
 }
 SHARED_REV_FILE = "/var/lib/pearlos/shared-config-rev.json"
 UA = "pearl-report/1.0"

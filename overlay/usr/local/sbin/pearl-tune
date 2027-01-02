@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""VaporwaveOS per-GPU auto-tuner (pearl-tune).
+
+Tunes each NVIDIA GPU on its own, addressed by PCI bus id, for the best
+hashrate per watt while staying inside the pearl.conf hard temperature limits.
+
+  pearl-tune status                 show saved per-card profiles and last run
+  pearl-tune plan                   show the cards and the steps it would try (changes nothing)
+  pearl-tune start [--gpu BUS]      start a background tuning run (all cards, or one bus id / index)
+  pearl-tune stop                   ask a running tune to stop and restore the previous settings
+  pearl-tune revert                 put every card back to the settings saved before the last tune
+  pearl-tune run ...                (internal) the tuning loop started by 'start'
+
+How it works, one card at a time (the other cards keep their settings):
+  1. baseline: measure the card's TH/s, watts, temps and rejects for TUNE_SAMPLE_SECONDS
+  2. power limit: step down 10 W at a time while efficiency keeps improving
+  3. core lock: try lower / higher locked core clocks in 60 MHz steps
+  4. memory lock: try the neighbouring memory clocks
+  Each trial settles, then measures SRBMiner's per-GPU hashrate (API on 127.0.0.1:21550),
+  power and temperatures. A trial is rejected if the core reaches HARD_MAX_TEMP - 5,
+  memory reaches HARD_MAX_MEM_TEMP - 5, rejects rise, the card's hashrate drops to zero,
+  the miner restarts, or nvidia-smi reports an error. A rejected trial is undone at once.
+  5. the best TH/s-per-watt setting that stayed cool is applied and saved:
+       - per card, keyed by bus id, as TUNE_PROFILE_<bus> in pearl.conf
+       - the per-GPU POWER_LIMIT / LOCK_CORE_CLOCK / LOCK_MEM_CLOCK lists (PROFILE=manual)
+     If the finished result later crashes, drops out or overheats, the previous
+     settings are restored automatically.
+Clocks and power limits are changed live with nvidia-smi; the miner is not restarted
+during trials. Saving pearl.conf at the end makes the watchdog restart the miner once.
+"""
+import json, os, re, signal, subprocess, sys, time, urllib.request
+
+CONF = os.environ.get("PEARL_CONF_PATH") or "/etc/pearl/pearl.conf"
+STATE_DIR = os.environ.get("PEARL_TUNE_DIR", "/var/lib/pearlos")
+STATUS_FILE = os.path.join(STATE_DIR, "tune-status.json")
+BEFORE_FILE = os.path.join(STATE_DIR, "tune-before.json")
+LOCK_FILE = os.path.join(STATE_DIR, "tune.lock")
+LOG_FILE = os.environ.get("PEARL_TUNE_LOG", "/var/log/pearl/tune.log")
+MINER_API = os.environ.get("PEARL_MINER_API", "http://127.0.0.1:21550")
+OC_RUNTIME = os.path.join(STATE_DIR, "oc-runtime.json")
+
+SETTLE = int(os.environ.get("TUNE_SETTLE_SECONDS", "40"))
+SAMPLE = int(os.environ.get("TUNE_SAMPLE_SECONDS", "60"))
+VERIFY = int(os.environ.get("TUNE_VERIFY_SECONDS", "300"))
+MIN_GAIN = 0.01          # a trial must beat the current best efficiency by 1 %
+PL_FLOOR = {"3060": 100, "3070": 110, "3080": 150, "3090": 200, "4090": 280}
+CORE_STEPS = (-120, -60, 60, 120)
+MEM_STEPS = (-200, 200, 400)
+
+STOP = False
+
+
+def log(msg):
+    line = time.strftime("%F %T ") + msg
+    print("[pearl-tune] " + msg, flush=True)
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def read_conf():
+    d = {}
+    try:
+        for line in open(CONF, encoding="utf-8", errors="replace"):
+            s = line.strip()
+            if s and not s.startswith("#") and "=" in s:
+                k, v = s.split("=", 1)
+                d[k.strip()] = v.strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return d
+
+
+def write_conf_keys(updates):
+    try:
+        lines = open(CONF, encoding="utf-8", errors="replace").read().replace("\r\n", "\n").split("\n")
+    except Exception:
+        lines = []
+    done = set()
+    for i, line in enumerate(lines):
+        st = line.strip()
+        if st.startswith("#") or "=" not in st:
+            continue
+        k = st.split("=", 1)[0].strip()
+        if k in updates:
+            lines[i] = f"{k}={updates[k]}"
+            done.add(k)
+    for k, v in updates.items():
+        if k not in done:
+            lines.append(f"{k}={v}")
+    tmp = CONF + ".tune.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines).rstrip("\n") + "\n")
+    os.replace(tmp, CONF)
+
+
+def fnum(v):
+    try:
+        x = float(str(v).strip())
+        return x
+    except Exception:
+        return None
+
+
+def smi(args, timeout=15):
+    try:
+        r = subprocess.run(["nvidia-smi"] + args, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except Exception as e:
+        return 1, "", str(e)
+
+
+def norm_bus(b):
+    b = str(b or "").strip().lower()
+    m = re.search(r"([0-9a-f]{2}):([0-9a-f]{2})\.([0-9a-f])$", b)
+    return f"{m.group(1)}:{m.group(2)}.{m.group(3)}" if m else b
+
+
+def gpus():
+    rc, out, _ = smi(["--query-gpu=index,pci.bus_id,name,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.mem",
+                      "--format=csv,noheader,nounits"])
+    res = []
+    if rc != 0:
+        return res
+    for line in out.strip().splitlines():
+        p = [x.strip() for x in line.split(",")]
+        if len(p) < 9:
+            continue
+        res.append({"index": int(p[0]), "bus": norm_bus(p[1]), "name": p[2], "temp": fnum(p[3]), "fan": fnum(p[4]),
+                    "power": fnum(p[5]), "power_limit": fnum(p[6]), "core_clock": fnum(p[7]), "mem_clock": fnum(p[8]),
+                    "mem_temp": mem_temp(int(p[0]))})
+    return res
+
+
+_NVML = None
+
+
+def mem_temp(i):
+    """Memory-junction temperature through NVML field 82, when the driver reports it."""
+    global _NVML
+    try:
+        import ctypes
+        if _NVML is None:
+            lib = ctypes.CDLL("libnvidia-ml.so.1")
+            if lib.nvmlInit_v2() != 0:
+                _NVML = False
+                return None
+            _NVML = lib
+        if not _NVML:
+            return None
+        h = ctypes.c_void_p()
+        if _NVML.nvmlDeviceGetHandleByIndex_v2(ctypes.c_uint(i), ctypes.byref(h)) != 0:
+            return None
+
+        class FV(ctypes.Structure):
+            _fields_ = [("fieldId", ctypes.c_uint), ("scopeId", ctypes.c_uint), ("timestamp", ctypes.c_longlong),
+                        ("latencyUsec", ctypes.c_longlong), ("valueType", ctypes.c_uint), ("nvmlReturn", ctypes.c_uint),
+                        ("value", ctypes.c_ulonglong)]
+        fv = FV()
+        fv.fieldId = 82
+        if _NVML.nvmlDeviceGetFieldValues(h, 1, ctypes.byref(fv)) == 0 and fv.nvmlReturn == 0:
+            v = fv.value & 0xFFFFFFFF
+            if 0 < v < 200:
+                return float(v)
+    except Exception:
+        pass
+    return None
+
+
+def miner():
+    """Per-GPU hashrate (H/s), accepted and rejected shares from SRBMiner's API."""
+    try:
+        with urllib.request.urlopen(MINER_API, timeout=5) as r:
+            d = json.loads(r.read().decode())
+    except Exception:
+        return None
+    per, acc, rej = {}, 0, 0
+    for a in d.get("algorithms", []) or []:
+        h = a.get("hashrate") or {}
+        for k, v in (h.get("gpu") or {}).items():
+            m = re.search(r"(\d+)", str(k))
+            if m:
+                per[int(m.group(1))] = per.get(int(m.group(1)), 0.0) + float(v or 0)
+        s = a.get("shares") or {}
+        acc += int(fnum(s.get("accepted")) or 0)
+        rej += int(fnum(s.get("rejected")) or 0)
+    return {"per_gpu": per, "accepted": acc, "rejected": rej, "uptime": d.get("mining_time")}
+
+
+def limits():
+    c = read_conf()
+    def n(k, d):
+        v = fnum(c.get(k))
+        return d if v is None else v
+    hp = [fnum(x) for x in (c.get("HARD_MAX_POWER") or "").split(",") if x.strip()]
+    return {"max_temp": n("HARD_MAX_TEMP", 85.0), "max_mem_temp": n("HARD_MAX_MEM_TEMP", 105.0), "max_power": hp}
+
+
+def power_cap(lim, i, name):
+    caps = lim["max_power"]
+    if caps:
+        v = caps[i] if i < len(caps) else caps[-1]
+        if v:
+            return v
+    return 450.0 if "4090" in name else 220.0
+
+
+def power_floor(name):
+    for k, v in PL_FLOOR.items():
+        if k in name:
+            return float(v)
+    return 100.0
+
+
+def write_status(d):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    d = dict(d, updated=int(time.time()))
+    tmp = STATUS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, STATUS_FILE)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def status():
+    st = read_json(STATUS_FILE, {}) or {}
+    if st.get("running") and not tune_running():
+        st["running"] = False
+        st.setdefault("message", "tuning stopped unexpectedly")
+    c = read_conf()
+    profiles = {}
+    for k, v in c.items():
+        if k.startswith("TUNE_PROFILE_"):
+            profiles[k[len("TUNE_PROFILE_"):]] = v
+    cards = []
+    for g in gpus():
+        cards.append(dict(g, tuned=profiles.get(g["bus"])))
+    return {"available": True, "running": bool(st.get("running")), "status": st, "profiles": profiles,
+            "cards": cards, "can_revert": os.path.exists(BEFORE_FILE),
+            "settings": {"settle_seconds": SETTLE, "sample_seconds": SAMPLE, "verify_seconds": VERIFY}}
+
+
+def tune_running():
+    try:
+        pid = int(open(LOCK_FILE).read().strip())
+        os.kill(pid, 0)
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"pearl-tune" in f.read()
+    except Exception:
+        return False
+
+
+# ---------------- applying settings ----------------
+
+def apply(i, s):
+    """Apply one card's settings live. s: {power_limit, lock_core_clock, lock_mem_clock}."""
+    ok = True
+    if s.get("power_limit"):
+        rc, _, _ = smi(["-i", str(i), "-pl", str(int(s["power_limit"]))])
+        ok = ok and rc == 0
+    lc = s.get("lock_core_clock")
+    if lc is not None:
+        rc, _, _ = smi(["-i", str(i), "-lgc", str(int(lc))]) if lc else smi(["-i", str(i), "-rgc"])
+        ok = ok and rc == 0
+    lm = s.get("lock_mem_clock")
+    if lm is not None:
+        rc, _, _ = smi(["-i", str(i), "-lmc", str(int(lm))]) if lm else smi(["-i", str(i), "-rmc"])
+        ok = ok and rc == 0
+    return ok
+
+
+def current_settings():
+    """Best knowledge of each card's configured OC: runtime override, else pearl.conf."""
+    c = read_conf()
+    rt = read_json(OC_RUNTIME, {}) or {}
+    eff = dict(c)
+    for k in ("PROFILE", "POWER_LIMIT", "LOCK_CORE_CLOCK", "LOCK_MEM_CLOCK"):
+        if rt.get(k) not in (None, ""):
+            eff[k] = str(rt[k])
+    gs = gpus()
+    n = len(gs)
+    prof = eff.get("PROFILE", "auto")
+    pl, lc, lm = eff.get("POWER_LIMIT", ""), eff.get("LOCK_CORE_CLOCK", ""), eff.get("LOCK_MEM_CLOCK", "")
+    if prof == "auto":
+        if gs and all("4090" in g["name"] for g in gs):
+            pl = pl or "400"
+        else:
+            pl, lc, lm = pl or "180", lc or "1560", lm or "5001"
+    elif prof == "bottom":
+        pl, lc, lm = pl or "140,160,160,160,160,160", lc or "1560", lm or "5001"
+
+    def nth(lst, i):
+        parts = [x.strip() for x in str(lst or "").split(",")]
+        if not lst:
+            return None
+        v = parts[0] if len(parts) == 1 else (parts[i] if i < len(parts) else "")
+        return fnum(v)
+    out = []
+    for i, g in enumerate(gs):
+        out.append({"index": i, "bus": g["bus"], "power_limit": nth(pl, i) or g["power_limit"],
+                    "lock_core_clock": nth(lc, i), "lock_mem_clock": nth(lm, i)})
+    return out, n
+
+
+# ---------------- measuring ----------------
+
+def measure(i, lim, seconds, label):
+    """Average one card over 'seconds'. Returns dict with ok/reason."""
+    m0 = miner()
+    t_end = time.time() + seconds
+    samples = []
+    hr_samples = []
+    bad = None
+    while time.time() < t_end:
+        if STOP:
+            return {"ok": False, "reason": "stopped"}
+        time.sleep(5)
+        gs = {g["index"]: g for g in gpus()}
+        g = gs.get(i)
+        m = miner()
+        if g is None:
+            bad = "GPU disappeared from nvidia-smi"
+            break
+        if m is None:
+            bad = "miner API not responding (miner crashed?)"
+            break
+        if m0 and m.get("uptime") is not None and m0.get("uptime") is not None and m["uptime"] < m0["uptime"]:
+            bad = "miner restarted during the trial"
+            break
+        if g["temp"] is not None and g["temp"] >= lim["max_temp"] - 5:
+            bad = f"core {g['temp']:.0f}C near limit {lim['max_temp']:.0f}C"
+            break
+        if g["mem_temp"] is not None and g["mem_temp"] >= lim["max_mem_temp"] - 5:
+            bad = f"memory {g['mem_temp']:.0f}C near limit {lim['max_mem_temp']:.0f}C"
+            break
+        hr = m["per_gpu"].get(i)
+        if not hr:
+            bad = "card hashrate is zero"
+            break
+        samples.append(g)
+        hr_samples.append(hr)
+    if bad:
+        return {"ok": False, "reason": bad}
+    m1 = miner() or {}
+    rej = (m1.get("rejected", 0) - (m0 or {}).get("rejected", 0))
+    if rej > 0:
+        return {"ok": False, "reason": f"{rej} rejected share(s) during the trial"}
+    # drop the first third (still settling towards the 1-minute average)
+    k = len(hr_samples) // 3
+    hrs = hr_samples[k:] or hr_samples
+    pw = [g["power"] for g in samples[k:] if g["power"]]
+    hs = sum(hrs) / len(hrs)
+    watts = sum(pw) / len(pw) if pw else None
+    temps = [g["temp"] for g in samples if g["temp"] is not None]
+    mtemps = [g["mem_temp"] for g in samples if g["mem_temp"] is not None]
+    r = {"ok": True, "hashrate_hs": hs, "ths": hs / 1e12, "power": watts,
+         "temp": max(temps) if temps else None, "mem_temp": max(mtemps) if mtemps else None,
+         "eff": (hs / 1e12 / watts) if watts else None, "label": label}
+    log(f"GPU {i} {label}: {r['ths']:.2f} TH/s, {watts or 0:.0f} W, {r['temp']}C"
+        + (f"/{r['mem_temp']:.0f}C mem" if r["mem_temp"] is not None else "")
+        + (f", {r['eff'] * 1000:.3f} GH/J" if r["eff"] else ""))
+    return r
+
+
+def trial(i, settings, lim, label, st):
+    if not apply(i, settings):
+        log(f"GPU {i} {label}: nvidia-smi refused the setting")
+        return {"ok": False, "reason": "nvidia-smi refused the setting"}
+    st["message"] = f"GPU {i}: {label}, settling"
+    write_status(st)
+    t_end = time.time() + SETTLE
+    while time.time() < t_end and not STOP:
+        time.sleep(2)
+    st["message"] = f"GPU {i}: {label}, measuring"
+    write_status(st)
+    return measure(i, lim, SAMPLE, label)
+
+
+def better(cand, best):
+    return cand.get("ok") and cand.get("eff") and (not best.get("eff") or cand["eff"] > best["eff"] * (1 + MIN_GAIN))
+
+
+def tune_card(g, base_set, lim, st):
+    i = g["index"]
+    cur = dict(base_set)
+    log(f"GPU {i} ({g['bus']} {g['name']}): baseline PL {cur.get('power_limit')} core {cur.get('lock_core_clock')} mem {cur.get('lock_mem_clock')}")
+    base = trial(i, cur, lim, "baseline", st)
+    if not base.get("ok"):
+        return {"ok": False, "reason": "baseline failed: " + str(base.get("reason")), "settings": base_set}
+    best, best_set, tried = dict(base), dict(cur), [{"settings": dict(cur), "result": base}]
+
+    def attempt(new, label):
+        nonlocal best, best_set
+        r = trial(i, new, lim, label, st)
+        tried.append({"settings": dict(new), "result": r})
+        if STOP:
+            return None
+        if better(r, best):
+            best, best_set = dict(r), dict(new)
+            return True
+        apply(i, best_set)   # undo a worse or rejected trial right away
+        return False
+
+    # 2. power limit: walk down while efficiency improves, otherwise try one step up
+    pl = cur.get("power_limit") or g.get("power_limit")
+    if pl:
+        floor = power_floor(g["name"])
+        improved = False
+        p = pl - 10
+        while p >= floor and not STOP:
+            res = attempt(dict(best_set, power_limit=p), f"power limit {int(p)} W")
+            if not res:
+                break
+            improved = True
+            p -= 10
+        if not improved and not STOP and pl + 10 <= power_cap(lim, i, g["name"]):
+            attempt(dict(best_set, power_limit=pl + 10), f"power limit {int(pl + 10)} W")
+    # 3. core lock
+    core = best_set.get("lock_core_clock") or g.get("core_clock")
+    if core:
+        for d in CORE_STEPS:
+            if STOP:
+                break
+            c = int(core + d)
+            if 900 <= c <= 2200:
+                attempt(dict(best_set, lock_core_clock=c), f"core lock {c} MHz")
+    # 4. memory lock
+    mem = best_set.get("lock_mem_clock") or g.get("mem_clock")
+    if mem:
+        for d in MEM_STEPS:
+            if STOP:
+                break
+            mclk = int(mem + d)
+            if 3000 <= mclk <= 11000:
+                attempt(dict(best_set, lock_mem_clock=mclk), f"memory lock {mclk} MHz")
+    apply(i, best_set)
+    return {"ok": True, "baseline": base, "best": best, "settings": best_set, "before": base_set, "tried": len(tried)}
+
+
+def save_profiles(final):
+    """final: list of {index,bus,power_limit,lock_core_clock,lock_mem_clock}. Writes pearl.conf."""
+    def fmt(v):
+        return "" if v is None else str(int(round(float(v))))
+    updates = {"PROFILE": "manual",
+               "POWER_LIMIT": ",".join(fmt(x.get("power_limit")) for x in final),
+               "LOCK_CORE_CLOCK": ",".join(fmt(x.get("lock_core_clock")) for x in final),
+               "LOCK_MEM_CLOCK": ",".join(fmt(x.get("lock_mem_clock")) for x in final)}
+    for x in final:
+        updates[f"TUNE_PROFILE_{x['bus']}"] = (f"power_limit={fmt(x.get('power_limit'))},"
+                                               f"lock_core_clock={fmt(x.get('lock_core_clock'))},"
+                                               f"lock_mem_clock={fmt(x.get('lock_mem_clock'))},"
+                                               f"tuned={time.strftime('%Y-%m-%d %H:%M')}")
+    write_conf_keys(updates)
+    # Keep the safety runtime override in step, otherwise it would override pearl.conf.
+    rt = read_json(OC_RUNTIME, None)
+    if isinstance(rt, dict):
+        rt.update({k: v for k, v in updates.items() if k != "PROFILE"})
+        rt["PROFILE"] = "manual"
+        tmp = OC_RUNTIME + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(rt, f)
+        os.replace(tmp, OC_RUNTIME)
+    return updates
+
+
+def restore(before):
+    for x in before:
+        apply(x["index"], x)
+    save_profiles(before)
+    subprocess.run(["systemctl", "restart", "pearl-miner"], capture_output=True)
+
+
+def run(only=None):
+    global STOP
+    def _stop(*_):
+        global STOP
+        STOP = True
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(LOCK_FILE, "w") as f:
+        f.write(str(os.getpid()))
+    lim = limits()
+    before, n = current_settings()
+    if not before:
+        write_status({"running": False, "ok": False, "message": "no NVIDIA GPUs found"})
+        return 1
+    json.dump(before, open(BEFORE_FILE, "w"))
+    gs = gpus()
+    targets = [g for g in gs if only is None or g["bus"] == only or str(g["index"]) == str(only)]
+    st = {"running": True, "started": int(time.time()), "cards_total": len(targets), "results": {}, "message": "starting"}
+    write_status(st)
+    log(f"tuning start: {len(targets)} card(s); limits core {lim['max_temp']:.0f}C mem {lim['max_mem_temp']:.0f}C")
+    final = [dict(x) for x in before]
+    for g in targets:
+        if STOP:
+            break
+        st["current"] = {"index": g["index"], "bus": g["bus"], "name": g["name"]}
+        res = tune_card(g, before[g["index"]], lim, st)
+        st["results"][g["bus"]] = {k: v for k, v in res.items()}
+        if res.get("ok"):
+            final[g["index"]].update({k: res["settings"].get(k) for k in ("power_limit", "lock_core_clock", "lock_mem_clock")})
+        write_status(st)
+    if STOP:
+        for x in before:
+            apply(x["index"], x)
+        st.update(running=False, ok=False, message="stopped; previous settings restored", finished=int(time.time()))
+        write_status(st)
+        log("tuning stopped; previous settings restored")
+        return 1
+    for x in final:
+        apply(x["index"], x)
+    st["message"] = "verifying the new settings"
+    write_status(st)
+    t_end = time.time() + VERIFY
+    problem = None
+    m0 = miner()
+    while time.time() < t_end and not STOP:
+        time.sleep(10)
+        m = miner()
+        if m is None:
+            problem = "miner API stopped responding"
+            break
+        if m0 and m.get("uptime") is not None and m0.get("uptime") is not None and m["uptime"] < m0["uptime"]:
+            problem = "miner restarted"
+            break
+        if m0 and m["rejected"] > m0["rejected"]:
+            problem = "rejected shares"
+            break
+        for g in gpus():
+            if g["temp"] is not None and g["temp"] >= lim["max_temp"] - 3:
+                problem = f"GPU {g['index']} core {g['temp']:.0f}C"
+            if g["mem_temp"] is not None and g["mem_temp"] >= lim["max_mem_temp"] - 3:
+                problem = f"GPU {g['index']} memory {g['mem_temp']:.0f}C"
+        if problem:
+            break
+    if problem or STOP:
+        restore(before)
+        st.update(running=False, ok=False, finished=int(time.time()),
+                  message=("stopped" if STOP else "verification failed: " + problem) + "; previous settings restored")
+        write_status(st)
+        log(st["message"])
+        return 1
+    save_profiles(final)
+    st.update(running=False, ok=True, finished=int(time.time()), message="done; per-card profiles saved in pearl.conf",
+              saved=[{k: x.get(k) for k in ("index", "bus", "power_limit", "lock_core_clock", "lock_mem_clock")} for x in final])
+    write_status(st)
+    log(st["message"])
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "status"
+    only = None
+    if "--gpu" in argv:
+        only = norm_bus(argv[argv.index("--gpu") + 1])
+        if only.isdigit():
+            only = only
+    if cmd == "status":
+        print(json.dumps(status(), indent=1))
+    elif cmd == "plan":
+        before, n = current_settings()
+        print(json.dumps({"cards": gpus(), "current": before, "limits": limits(),
+                          "steps": {"power": "10 W steps down to floor, or one 10 W step up",
+                                    "core": list(CORE_STEPS), "mem": list(MEM_STEPS)},
+                          "timing": {"settle": SETTLE, "sample": SAMPLE, "verify": VERIFY}}, indent=1))
+    elif cmd == "start":
+        if os.geteuid() != 0:
+            print("run as root: sudo pearl-tune start")
+            return 1
+        if tune_running():
+            print("a tuning run is already active")
+            return 1
+        args = ["/usr/local/sbin/pearl-tune", "run"] + (["--gpu", only] if only else [])
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print("tuning started in the background; see pearl-tune status")
+    elif cmd == "run":
+        if os.geteuid() != 0:
+            print("run as root")
+            return 1
+        return run(only)
+    elif cmd == "stop":
+        try:
+            pid = int(open(LOCK_FILE).read().strip())
+            if tune_running():
+                os.kill(pid, signal.SIGTERM)
+                print("stop requested")
+                return 0
+        except Exception:
+            pass
+        print("no tuning run is active")
+    elif cmd == "revert":
+        before = read_json(BEFORE_FILE)
+        if not before:
+            print("nothing to revert")
+            return 1
+        if tune_running():
+            print("stop the running tune first: pearl-tune stop")
+            return 1
+        restore(before)
+        write_status({"running": False, "ok": True, "message": "previous settings restored"})
+        print("previous settings restored")
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv) or 0)

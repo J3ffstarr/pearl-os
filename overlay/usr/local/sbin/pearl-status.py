@@ -30,14 +30,34 @@ def miner():
     except Exception:
         return None
 
+def _bus(b):
+    b = (b or "").strip().lower()
+    parts = b.split(":")
+    return ":".join(parts[-2:]) if len(parts) >= 2 else b
+
 def smi():
-    out = sh(["nvidia-smi", "--query-gpu=index,name,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.mem,utilization.gpu",
+    out = sh(["nvidia-smi", "--query-gpu=index,name,temperature.gpu,fan.speed,power.draw,power.limit,clocks.gr,clocks.mem,utilization.gpu,pci.bus_id",
               "--format=csv,noheader,nounits"])
     gpus = []
     for line in out.strip().splitlines():
         p = [x.strip() for x in line.split(",")]
         if len(p) >= 9:
-            gpus.append(dict(zip(["index", "name", "temp", "fan", "power", "plimit", "core", "mem", "util"], p)))
+            g = dict(zip(["index", "name", "temp", "fan", "power", "plimit", "core", "mem", "util"], p))
+            if len(p) >= 10:
+                g["bus"] = _bus(p[9])
+            gpus.append(g)
+    # Memory-junction temperature and fan/memory readings come from pearl-fan's NVML status.
+    try:
+        fans = {int(f.get("index")): f for f in (fan_status().get("gpus") or []) if isinstance(f, dict) and f.get("index") is not None}
+    except Exception:
+        fans = {}
+    for g in gpus:
+        try:
+            f = fans.get(int(g["index"]))
+        except Exception:
+            f = None
+        if f and f.get("mem_temp") is not None:
+            g["mem_temp"] = f.get("mem_temp")
     return gpus
 
 def uptime():
@@ -447,6 +467,54 @@ def apply_oc(body):
                  "miner_restarted": miner_restarted, "clamped": clamped,
                  "probation": (SAFETY.status_view().get("probation") if SAFETY else None)}
 
+# ---------------- per-GPU auto-tune (pearl-tune) ----------------
+def _tune_mod():
+    for cand in (os.path.join(os.path.dirname(os.path.abspath(__file__)), "pearl-tune"),
+                 "/usr/local/sbin/pearl-tune"):
+        if os.path.exists(cand):
+            from importlib.machinery import SourceFileLoader
+            spec = _ilu.spec_from_loader("pearl_tune", SourceFileLoader("pearl_tune", cand))
+            mod = _ilu.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+def tune_view():
+    try:
+        mod = _tune_mod()
+        if not mod:
+            return {"available": False}
+        st = mod.status()
+        s = st.get("status") or {}
+        return {"available": True, "running": st.get("running"), "message": s.get("message"),
+                "started": s.get("started"), "finished": s.get("finished"), "ok": s.get("ok"),
+                "profiles": st.get("profiles"), "can_revert": st.get("can_revert"),
+                "results": {b: {k: r.get(k) for k in ("ok", "reason", "settings", "before")}
+                             for b, r in (s.get("results") or {}).items() if isinstance(r, dict)}}
+    except Exception as e:
+        return {"available": False, "error": type(e).__name__}
+
+def tune_action(body):
+    mod = _tune_mod()
+    if not mod:
+        return 404, {"error": "pearl-tune is not installed on this rig"}
+    action = str(body.get("action") or "start").strip().lower()
+    if action == "start":
+        if mod.tune_running():
+            return 409, {"error": "a tuning run is already active"}
+        args = ["/usr/local/sbin/pearl-tune", "start"]
+        gpu = str(body.get("gpu") or "").strip().lower()
+        if gpu:
+            if not all(ch in "0123456789abcdef:." for ch in gpu) or len(gpu) > 16:
+                return 400, {"error": "gpu must be an index or PCI bus id"}
+            args += ["--gpu", gpu]
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 200, {"ok": True, "message": "auto-tune started"}
+    if action in ("stop", "revert"):
+        r = subprocess.run(["/usr/local/sbin/pearl-tune", action], capture_output=True, text=True, timeout=120)
+        return 200, {"ok": r.returncode == 0, "message": (r.stdout or r.stderr).strip()}
+    return 400, {"error": "action must be start, stop or revert"}
+
 def stats_view(d):
     total = 0.0
     for a in d.get("algorithms", []):
@@ -467,7 +535,7 @@ def stats_view(d):
             "total_hashrate": total, "algorithms": d.get("algorithms"), "pool": d.get("pool"), "pool_status": pool_status,
             "miner_service": d.get("miner_service"), "gpus": gpus, "network": d.get("network"),
             "wallet": d.get("wallet"), "wallet_changed": d.get("wallet_changed"), "time": d.get("time"),
-            "display_mode": display_mode(), "matrix_color": matrix_color(), "pearlos_version": pearlos_version(), "signed_updates": True, "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
+            "display_mode": display_mode(), "matrix_color": matrix_color(), "pearlos_version": pearlos_version(), "signed_updates": True, "tune": tune_view(), "safety": (SAFETY.status_view() if SAFETY else None), "active_sheet": (MINER_VER.active_sheet() if MINER_VER else None), "miner_versions": (MINER_VER.version_state() if MINER_VER else None), **fan_view()}
 
 # ---------------- display mode (neon | matrix) ----------------
 DISPLAY_MODE_FILE = "/var/lib/pearlos/display-mode"
@@ -763,7 +831,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/api/oc", "/api/miner/restart", "/api/miner/start", "/api/miner/stop", "/api/os/switch", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version"):
+        if path not in ("/api/oc", "/api/miner/restart", "/api/miner/start", "/api/miner/stop", "/api/os/switch", "/api/display", "/api/update", "/api/fan", "/api/safety/ack", "/api/safety/revert", "/api/sheet", "/api/miner/version", "/api/tune"):
             return self._readonly()
         ok, code, msg = self._control_ok()
         if not ok:
@@ -813,7 +881,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/safety/revert":
             rev = SAFETY.revert_to_lkg("manual revert via API") if SAFETY else None
             return self._json(200, {"ok": True, "last_revert": rev})
-        if path in ("/api/display", "/api/update", "/api/fan"):
+        if path in ("/api/display", "/api/update", "/api/fan", "/api/tune"):
             try:
                 n = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(n, 65536)).decode() if n else ""
@@ -826,6 +894,8 @@ class H(BaseHTTPRequestHandler):
                 code, res = set_display(body)
             elif path == "/api/fan":
                 code, res = set_fan(body)
+            elif path == "/api/tune":
+                code, res = tune_action(body)
             else:
                 code, res = start_update(body.get("tag"))
             return self._json(code, res)
